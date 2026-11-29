@@ -112,6 +112,12 @@ Optional, for tuning the polling reconciler (defaults are fine to start):
 | `COMMENT_POLL_MAX_PER_SWEEP` | `30` | Max new comments each campaign acts on per sweep. Keep it conservative; higher gets closer to Instagram's rate limits. |
 | `COMMENT_POLL_LOOKBACK_HOURS` | `72` | How far back a sweep considers comments. |
 
+Optional, for housekeeping:
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `WEBHOOK_EVENT_RETENTION_DAYS` | `30` | The worker deletes raw webhook deliveries (the `WebhookEvent` table) older than this many days, in small batches, a few minutes after it starts and every six hours after. Never less than `7`; `0` keeps them for ever. Every delivery is stored whole and nothing reads one back except the diagnostics page, so kept for ever this table outgrows a small database volume within a few months. |
+
 ## The Meta app
 
 This is the slow part. The code works out of the box; getting Meta to send you comment events is where people lose an afternoon. Every step here exists because skipping it breaks something later. Have your Vercel domain from Step 3 ready, you will paste it in a few times.

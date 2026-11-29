@@ -1,4 +1,5 @@
 import { createDMWorker } from "@/lib/queue/dm-worker";
+import { pruneWebhookEvents } from "@/lib/ops/webhook-retention";
 import { recordWorkerHeartbeat } from "@/lib/ops/worker-health";
 import { reconcileComments } from "@/lib/polling/comment-reconciler";
 import { describeAi, isAiConfigured } from "@/lib/triage/ai";
@@ -69,10 +70,36 @@ async function poll() {
 setTimeout(() => void poll(), 10_000);
 const pollTimer = setInterval(() => void poll(), POLL_INTERVAL_MS);
 
+// Raw webhook deliveries are kept for a month (lib/ops/webhook-retention.ts).
+// Here rather than in a Vercel cron because the first runs have months to
+// clear, and a run takes longer than a serverless function is given.
+const PRUNE_FIRST_RUN_MS = 5 * 60_000;
+const PRUNE_INTERVAL_MS = 6 * 60 * 60_000;
+
+async function prune() {
+  try {
+    const result = await pruneWebhookEvents();
+    if (result.deleted > 0) {
+      console.log(
+        `[DM Worker] Deleted ${result.deleted} webhook deliveries older than ${result.days} days` +
+          (result.more ? "; more are left for the next run" : "")
+      );
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown error";
+    console.error("[DM Worker] Clearing old webhook deliveries failed:", message);
+  }
+}
+
+const pruneFirstRun = setTimeout(() => void prune(), PRUNE_FIRST_RUN_MS);
+const pruneTimer = setInterval(() => void prune(), PRUNE_INTERVAL_MS);
+
 async function shutdown(signal: string) {
   console.log(`[DM Worker] ${signal} received, closing worker`);
   clearInterval(heartbeatTimer);
   clearInterval(pollTimer);
+  clearTimeout(pruneFirstRun);
+  clearInterval(pruneTimer);
   await ownerActions.stop();
   await worker.close();
   process.exit(0);
