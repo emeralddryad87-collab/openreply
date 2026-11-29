@@ -146,11 +146,14 @@ Roll out in that order. The same panel shows what to check between steps:
   lists Mac commands, so a Mac works"). It may not recall: a price, plan,
   version, command or link that is not written in one of those is left to the
   request that answers what the page does not.
-- No reply carries a link the owner did not publish. A link, domain or file
-  name that is on neither the person's pages nor in the reply guide drops the
-  reply, and the message becomes the owner's. A tutorial page's own address is
-  never handed out by a reply either: it is the campaign's to send, after its
-  follow check.
+- No reply goes out by itself with a link the owner did not publish. A link or
+  domain that is on neither the person's pages nor in the reply guide holds the
+  reply: the owner gets it as a draft, with the link named, and decides. A
+  plain file name (`npm.cmd`, `settings.json`) is not a link, so a
+  troubleshooting reply can name one; a name whose ending is a top-level
+  domain too (`install.sh`, `readme.md`) still counts as one. A tutorial
+  page's own address is never handed out by a reply either: it is the
+  campaign's to send, after its follow check.
 - A screenshot is asked for only when the person says something went wrong,
   never in reply to a "can it / does it / how much" question.
 - A link is re-sent once a day per person and campaign, and only a confirmed
@@ -266,10 +269,10 @@ reply guide. It decides one of three things:
 What is checked before a reply is sent, whatever the model wrote:
 
 - at most a few sentences (400 characters);
-- no link the owner did not publish: such a reply is dropped and the message
-  becomes his;
-- a reply that hands out a tutorial page's own address, or is written in
-  simplified characters, is not sent: it is shown to the owner as a draft;
+- a reply with a link the owner did not publish, one that hands out a tutorial
+  page's own address, or one written in simplified characters is not sent: it
+  is shown to the owner as a draft, with the reason (and the link, when a
+  link is the reason);
 - a tutorial is offered only when the reply really offers to send one and the
   model pointed at an entry of the list; the offer then stays open for twelve
   hours, and a plain "yes" (or "I followed", from someone asked to follow

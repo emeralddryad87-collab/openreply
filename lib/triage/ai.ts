@@ -258,7 +258,8 @@ export function parseVerdict(raw: string): AiVerdict {
 
 // Anything a reader could tap or type as an address: a URL with a scheme, a
 // www. address, or a bare domain such as example.com/x (Instagram turns those
-// into links too). File names like setup.exe match as well, on purpose.
+// into links too). A plain file name has the same shape and is told apart
+// afterwards (see isFileName).
 const LINK_PATTERN =
   /(?:https?:\/\/|www\.)[^\s<>"']*|[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?![a-z0-9-])(?:\/[\x21-\x7e]*)?/gi;
 
@@ -285,34 +286,67 @@ function appearsWhole(link: string, text: string): boolean {
   return false;
 }
 
+// What a name ends in when it is a file and nothing else. None of these is a
+// top-level domain (checked against IANA's list, version 2026112900), so
+// "npm.cmd" or "settings.json" is not an address anyone can open and Instagram
+// does not make it one. A troubleshooting reply has to be able to name a file:
+// on 2026-11-29 two correct answers were thrown away for doing so.
+// Endings that are top-level domains too (.md, .sh, .py, .zip, .mov, .app,
+// .dev, .io, .ai) are deliberately not here: "readme.md" is somebody's site.
+const FILE_ENDINGS = new Set([
+  ...["cmd", "exe", "bat", "msi", "dll", "dmg", "pkg", "apk"],
+  ...["json", "yaml", "yml", "toml", "xml", "ini", "cfg", "conf", "env", "lock"],
+  ...["txt", "log", "csv", "tsv", "pdf", "xlsx", "docx", "pptx"],
+  ...["png", "jpg", "jpeg", "gif", "webp", "svg", "wav", "srt"],
+  ...["html", "htm", "css", "js", "jsx", "ts", "tsx", "mjs", "cjs", "php", "sql"],
+]);
+// One name, one dot, one ending: no host in front of it, no path behind it.
+const PLAIN_FILE_NAME = /^[a-z0-9-]+\.([a-z]{2,})$/;
+
+/** A match of LINK_PATTERN that only names a file ("npm.cmd", "Node.js"). */
+function isFileName(match: string): boolean {
+  const name = PLAIN_FILE_NAME.exec(match.toLowerCase().replace(TRAILING_PUNCTUATION, ""));
+  return name !== null && FILE_ENDINGS.has(name[1]);
+}
+
+/** Everything in the text that a reader could tap or type as an address. */
+function linksIn(text: string): string[] {
+  return (text.match(LINK_PATTERN) ?? []).filter((match) => !isFileName(match));
+}
+
 /** Whether the text holds anything a reader could tap or type as an address. */
 export function containsLink(text: string): boolean {
-  return (text.match(LINK_PATTERN) ?? []).length > 0;
+  return linksIn(text).length > 0;
 }
 
 /**
- * True when every link in the answer also appears on one of the pages. An
- * answer is sent under the owner's name, so the one thing it must never carry
- * is a link the owner did not publish — the worst outcome of a manipulated or
- * confused model.
+ * The links in the answer that appear on none of the pages, as they were
+ * written. An answer is sent under the owner's name, so the one thing it must
+ * never carry by itself is a link the owner did not publish — the worst
+ * outcome of a manipulated or confused model.
  */
-export function linksComeFromPages(answer: string, pages: TriagePageInput[]): boolean {
-  const links = answer.match(LINK_PATTERN) ?? [];
-  if (links.length === 0) return true;
+export function linksNotOnPages(answer: string, pages: TriagePageInput[]): string[] {
+  const links = linksIn(answer);
+  if (links.length === 0) return [];
   const haystack = pages.map((p) => p.content).join("\n").toLowerCase();
 
-  return links.every((raw) => {
+  return links.filter((raw) => {
     const link = raw.toLowerCase();
     const whole = link.replace(TRAILING_PUNCTUATION, "");
-    if (whole && !BARE_SCHEME.test(whole) && appearsWhole(whole, haystack)) return true;
+    if (whole && !BARE_SCHEME.test(whole) && appearsWhole(whole, haystack)) return false;
 
     // Chinese text often runs straight on after a link with no space between
     // them. Judge such a link by its ASCII part, provided that part names a host.
     const ascii = (link.match(/^[\x21-\x7e]+/)?.[0] ?? "").replace(TRAILING_PUNCTUATION, "");
-    return (
+    return !(
       ascii !== whole && STARTS_WITH_HOST.test(ascii) && appearsWhole(ascii, haystack)
     );
   });
+}
+
+/** True when every link in the answer also appears on one of the pages. */
+export function linksComeFromPages(answer: string, pages: TriagePageInput[]): boolean {
+  return linksNotOnPages(answer, pages).length === 0;
 }
 
 export function isAiConfigured(): boolean {

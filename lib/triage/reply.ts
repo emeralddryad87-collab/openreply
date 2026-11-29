@@ -4,6 +4,7 @@ import {
   formatHistory,
   isAiConfigured,
   linksComeFromPages,
+  linksNotOnPages,
   type ChatMessage,
   type Turn,
 } from "@/lib/triage/ai";
@@ -192,6 +193,10 @@ export function cleanWritten(raw: string): string | null {
   return cleanReply(raw, REPLY_CHAR_LIMIT);
 }
 
+// How much of the links he never published the note to the owner spells out.
+const LINKS_NAMED_MAX = 3;
+const LINK_NAMED_CHARS = 60;
+
 // What a reply that offers a tutorial has to say: that there is one, and that
 // it can be sent. Without both, a "yes" from the person would be a yes to
 // something else, and must not send anything.
@@ -204,11 +209,14 @@ const note = (value: unknown) =>
 /**
  * Read the model's answer. Null when there is nothing in it to act on.
  *
- * The links a reply carries are checked here, twice. A link the owner never
- * published (not on the person's pages, not in the guide, not the address of
- * one of those pages) drops the reply altogether: the message becomes his. A
- * reply that hands out a page's own address is kept but held for him, because
- * that link is the campaign's to send, after its follow check.
+ * The links a reply carries are checked here, twice, and neither kind goes
+ * out by itself: the reply is kept and held for the owner, who sees it as a
+ * draft with the reason. One is a link he never published (not on the
+ * person's pages, not in the guide, not the address of one of those pages);
+ * the note names it, so that he can tell an official page from a trap. The
+ * other is a page's own address, which is the campaign's to send, after its
+ * follow check. (Until 2026-11-29 the first kind dropped the reply unseen,
+ * and with it two correct answers that named a file.)
  */
 export function parseWritten(
   raw: string,
@@ -232,13 +240,7 @@ export function parseWritten(
     title: page.title,
     content: `${page.content}\n${page.url ?? ""}`,
   }));
-  if (!linksComeFromPages(reply, [...withAddresses, GUIDE_AS_PAGE])) {
-    return {
-      ...nothing,
-      owner: true,
-      why: "AI 的回覆帶了你沒發過的連結，沒有發出去",
-    };
-  }
+  const unpublished = linksNotOnPages(reply, [...withAddresses, GUIDE_AS_PAGE]);
 
   const offers = parsed.offers;
   const tutorials = (input.tutorials ?? []).slice(0, TUTORIAL_LIST_MAX);
@@ -248,7 +250,13 @@ export function parseWritten(
     offered && NAMES_A_TUTORIAL.test(reply) && OFFERS_TO_SEND.test(reply) ? offered.key : null;
 
   let hold: string | null = null;
-  if (!linksComeFromPages(reply, [...content, GUIDE_AS_PAGE])) {
+  if (unpublished.length > 0) {
+    const named = unpublished
+      .slice(0, LINKS_NAMED_MAX)
+      .map((link) => link.replace(/[、。，！？）】」』]+$/, "").slice(0, LINK_NAMED_CHARS))
+      .join("、");
+    hold = `回覆裡有你沒發過的連結（${named}），要你看過才發`;
+  } else if (!linksComeFromPages(reply, [...content, GUIDE_AS_PAGE])) {
     hold = "回覆裡貼了教學頁的連結，要你看過才發";
   } else if (hasSimplified(reply)) {
     hold = "回覆裡有簡體字，要你看過才發";

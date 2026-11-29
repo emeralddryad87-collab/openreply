@@ -10,7 +10,9 @@ import {
   describeAi,
   formatHistory,
   isAiConfigured,
+  containsLink,
   linksComeFromPages,
+  linksNotOnPages,
   parseVerdict,
 } from "@/lib/triage/ai";
 import { getAiConfig, getReplyDelaySeconds } from "@/lib/triage/config";
@@ -418,6 +420,57 @@ describe("linksComeFromPages", () => {
     expect(linksComeFromPages("貼上 ffmpeg -i input.mp4 -vn output.mp3", withCommand)).toBe(true);
     expect(linksComeFromPages("先裝 node.js。", withCommand)).toBe(true);
     expect(linksComeFromPages("先裝 node.js 再跑 install.sh", withCommand)).toBe(false);
+  });
+
+  // A troubleshooting reply has to be able to name a file. On 2026-11-29 two
+  // correct answers were thrown away because a file name was taken for a link.
+  it("does not take a plain file name for a link", () => {
+    for (const answer of [
+      "改用 npm.cmd install -g omniroute 試試看",
+      "打開 settings.json 改這一行",
+      "先裝好 Node.js 再試",
+      "執行 Setup.EXE。",
+      "把 config.yaml、package.json 和 error.log 傳給我",
+      "路徑是 C:\\Program Files\\nodejs\\npm.cmd",
+    ]) {
+      expect(linksComeFromPages(answer, pages)).toBe(true);
+      expect(containsLink(answer)).toBe(false);
+    }
+  });
+
+  it("still takes a file name for a link when its ending is a top-level domain too", () => {
+    for (const answer of ["跑 install.sh", "看 README.md", "打開 main.py", "下載 tool.zip", "開 demo.mov"]) {
+      expect(linksComeFromPages(answer, pages)).toBe(false);
+      expect(containsLink(answer)).toBe(true);
+    }
+  });
+
+  it("still takes it for a link when a host stands in front or a path behind", () => {
+    for (const answer of [
+      "去 evil.example.json 看",
+      "去 evil.example/setup.exe 下載",
+      "去 https://evil.example/a.json",
+      "去 www.setup.exe",
+      "下載 files.evil.example.exe",
+    ]) {
+      expect(linksComeFromPages(answer, pages)).toBe(false);
+    }
+  });
+});
+
+describe("linksNotOnPages", () => {
+  const pages = [{ title: "音效", content: "到 https://example.com/sfx 下載，再打開 Claude.ai。" }];
+
+  it("is empty when every link is on a page, or there is none", () => {
+    expect(linksNotOnPages("照第一步貼指令就會裝好。", pages)).toEqual([]);
+    expect(linksNotOnPages("去 https://example.com/sfx 下載，用 npm.cmd 裝", pages)).toEqual([]);
+  });
+
+  it("gives the links that are on no page, as they were written", () => {
+    expect(linksNotOnPages("去 https://Evil.example/x 下載", pages)).toEqual(["https://Evil.example/x"]);
+    expect(
+      linksNotOnPages("先去 https://example.com/sfx 再去 bit.ly/abc 和 www.evil.example", pages)
+    ).toEqual(["bit.ly/abc", "www.evil.example"]);
   });
 });
 

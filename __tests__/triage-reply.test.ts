@@ -268,15 +268,48 @@ describe("parseWritten", () => {
       });
     });
 
-    it("drops a reply with a link the owner never published: the message becomes his", () => {
-      expect(parse({ reply: "去 evil.example.com 下載就好", seen: "一張截圖" })).toEqual({
-        reply: "",
-        owner: true,
+    // It used to be dropped unseen, and the owner could not tell what had
+    // been wrong with it. Held, it still never goes out by itself.
+    it("holds a reply with a link the owner never published, and names the link", () => {
+      expect(parse({ reply: "去 evil.example.com 下載就好", seen: "一張截圖" })).toMatchObject({
+        reply: "去 evil.example.com 下載就好",
+        owner: false,
         resend: false,
-        offeredKey: null,
         seen: "一張截圖",
-        why: "AI 的回覆帶了你沒發過的連結，沒有發出去",
+        hold: "回覆裡有你沒發過的連結（evil.example.com），要你看過才發",
+      });
+    });
+
+    it("names at most three such links, without the punctuation that follows them", () => {
+      const written = parse({
+        reply: "去 a.example、b.example。然後 c.example/x，最後 d.example",
+      });
+      expect(written?.owner).toBe(false);
+      expect(written?.hold).toBe(
+        "回覆裡有你沒發過的連結（a.example、b.example、c.example/x），要你看過才發"
+      );
+    });
+
+    it("names a link he never published before a page's own address", () => {
+      expect(
+        parse({ reply: "連結 https://claude.ai/artifact/abc123 或 evil.example" })
+      ).toMatchObject({ hold: "回覆裡有你沒發過的連結（evil.example），要你看過才發" });
+    });
+
+    it("sends a reply that only names a file: a file name is not a link", () => {
+      expect(
+        parse({ reply: "不是電腦壞掉哦～改用 npm.cmd install -g omniroute 再試一次" })
+      ).toMatchObject({ owner: false, hold: null });
+      expect(parse({ reply: "打開 settings.json 把那一行刪掉就好" })).toMatchObject({
+        owner: false,
         hold: null,
+      });
+    });
+
+    it("still holds a file name whose ending is a top-level domain too", () => {
+      expect(parse({ reply: "跑一次 install.sh 就可以了" })).toMatchObject({
+        owner: false,
+        hold: "回覆裡有你沒發過的連結（install.sh），要你看過才發",
       });
     });
   });
@@ -337,7 +370,11 @@ describe("writeReply", () => {
   it("checks the reply's links against the pages it was given", async () => {
     mockAskClaude.mockResolvedValue(answer({ reply: "到 https://example.com/sfx 下載哦～" }));
     expect(await writeReply(input())).toMatchObject({ owner: false, hold: null });
-    expect(await writeReply(input({ pages: [] }))).toMatchObject({ owner: true, reply: "" });
+    // Without that page the same link is one he never published: held, not sent.
+    expect(await writeReply(input({ pages: [] }))).toMatchObject({
+      owner: false,
+      hold: "回覆裡有你沒發過的連結（https://example.com/sfx），要你看過才發",
+    });
   });
 
   it("is nothing, quietly, when the model fails", async () => {
