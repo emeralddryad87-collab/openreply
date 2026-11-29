@@ -3,6 +3,7 @@ import { sendDirectMessage } from "@/lib/meta/client";
 import { decryptToken } from "@/lib/meta/oauth";
 import { POSTBACK_JOB_NAME, getDMQueue } from "@/lib/queue/client";
 import { answerFromPages, isAiConfigured, type Turn } from "@/lib/triage/ai";
+import { fetchImages, type FetchedImage } from "@/lib/triage/attachments";
 import {
   answersNo,
   answersYes,
@@ -12,7 +13,6 @@ import {
   looksLikeAutoReply,
 } from "@/lib/triage/classify";
 import { dropPendingDrafts } from "@/lib/triage/draft-store";
-import { draftWithOffer } from "@/lib/triage/draft";
 import {
   BATCH_WINDOW_SECONDS,
   DISCLOSURE_REPEAT_SECONDS,
@@ -24,12 +24,14 @@ import {
   parseTriageMode,
   type TriageMode,
 } from "@/lib/triage/config";
-import { notifyOwner } from "@/lib/triage/notify";
+import { notifyOwner, type Handled } from "@/lib/triage/notify";
+import { writeReply } from "@/lib/triage/reply";
 import type { NoticeDraft } from "@/lib/triage/state";
 import {
   claimResend,
   clearAskedHuman,
   clearOffered,
+  getAttachmentUrls,
   getOffered,
   handedOffRecently,
   markAskedHuman,
@@ -37,6 +39,7 @@ import {
   markHandoff,
   markOffered,
   ownerRepliedRecently,
+  saveAttachmentUrls,
   wasAskedHuman,
 } from "@/lib/triage/state";
 import { loadTutorials } from "@/lib/triage/tutorials";
@@ -56,16 +59,21 @@ import { originalLine, writeLine, type LineKind } from "@/lib/triage/wording";
  *   "can I do this on my phone?"             → the use-a-computer line
  *   their Claude quota keeps running out     → an offer of the quota tutorial,
  *                                              sent if they say yes
- *   wants to learn a topic, or asks for a    → no reply; the owner is told, with
- *     tutorial on one                          a draft that offers the tutorial
- *                                              he has made on it, if he has one
- *   a picture or a file                      → no reply; the owner is told
+ *   wants to learn a topic, or asks for a    → an offer of the tutorial the owner
+ *     tutorial on one                          has made on it, if he has one,
+ *                                              sent if they say yes
+ *   a picture                                → the model looks at it, and the
+ *                                              message is answered like any other
+ *   a video, a voice note, a file            → no reply; the owner is told
  *   the other account's own auto-reply       → nothing: no reply, no notice
  *   a question the page or the owner's       → an answer in one sentence,
  *     standing answers settle                  written from those only
  *   "is this an AI?"                         → "yes", and "do you want the owner?"
  *   wants the owner (or says yes to that)    → the owner is told; one line says so
- *   collaboration, courses, anything else    → no reply; the owner is told
+ *   anything else the page does not answer   → the model answers it, in the
+ *                                              owner's voice, when it is sure
+ *   collaboration, prices, courses, a        → no reply; the owner is told
+ *     favour, anything it is not sure of
  *
  * Each kind is recognised by a phrase list first and, in the modes that use
  * one, by the model. What a fixed line says is the owner's decision, written
@@ -83,9 +91,12 @@ import { originalLine, writeLine, type LineKind } from "@/lib/triage/wording";
  * is never sent while a question of the same person is still waiting for the
  * owner, and "feel free to ask" is not said twice in a row.
  *
- * When a message is handed to the owner in full mode, the notice carries a
- * draft reply (draft.ts). The draft is never sent from here: it goes out only
- * if the owner presses the button under the notice (owner-actions.ts).
+ * The owner is told of everything that is not a plain courtesy: what the
+ * person wrote, and what was answered or done (his rule, 11-29). He is asked
+ * to act only on what is his alone. A reply that may not go out by itself —
+ * it hands out a tutorial page's address, say — is shown to him as a draft,
+ * and goes out only if he presses the button under the notice
+ * (owner-actions.ts).
  *
  * Guard rails, in the order they apply:
  *   - Off unless switched on for the account (Settings page).
@@ -119,7 +130,11 @@ export interface TriageInput {
   isStoryReply?: boolean;
   /** Set when the DM is a picture, video, voice note or file with no text. */
   attachmentKind?: "image" | "video" | "audio" | "file";
+  /** Where Instagram serves the pictures from, when it is pictures. */
+  attachmentUrls?: string[];
 }
+
+type AttachmentKind = NonNullable<TriageInput["attachmentKind"]>;
 
 export type TriageAction =
   | "REPLIED"
@@ -158,6 +173,8 @@ const REASON = {
   wantsHumanYes: "問過要不要找本人，對方說要",
   declinedHuman: "問過要不要找本人，對方說不用",
   attachment: "對方傳了圖片或檔案，AI 看不到內容",
+  picture: "對方傳了圖片",
+  replyNotSent: "AI 寫了回覆，但 Instagram 沒有送出去，請到 IG 看一下",
   stillStuck: "問過哪一步卡住了，對方還是說不會",
   autoReply: "對方帳號的自動回覆，不用處理",
   openQuestion: "他前面的問題還在等你回，先不發收尾句",
@@ -182,6 +199,21 @@ const ATTACHMENT_LABEL = {
   video: "［影片］",
   audio: "［語音］",
   file: "［檔案］",
+} as const;
+
+// A message that was a picture or a file is kept in the log as its label,
+// so the label is also how a waiting message is known to be one.
+const KIND_OF_LABEL = new Map<string, AttachmentKind>(
+  (Object.entries(ATTACHMENT_LABEL) as [AttachmentKind, string][]).map(([kind, label]) => [
+    label,
+    kind,
+  ])
+);
+
+// What the owner is told was done, when it was done without words.
+const DID = {
+  resent: "已用純文字重傳他那支的連結（還沒追蹤的話，是先請他追蹤）",
+  tutorialSent: "已把那支教學傳給他（還沒追蹤的話，是先請他追蹤）",
 } as const;
 
 // Kinds whose reply is a courtesy. Going without one costs nothing, so when
@@ -268,7 +300,10 @@ interface Claimed {
   messageText: string;
   /** The same, as the owner is shown it. */
   shownText: string;
-  attachmentKind?: TriageInput["attachmentKind"];
+  /** What the message holds besides words: the kind of each attachment. */
+  attachmentKinds: AttachmentKind[];
+  /** Where its pictures can be fetched. */
+  imageUrls: string[];
   /** Earlier log rows answered together with this one. */
   batchIds: string[];
 }
@@ -402,14 +437,23 @@ async function claimMessage(input: TriageInput): Promise<Claimed | null> {
       },
       select: { id: true, createdAt: true },
     });
+    const imageUrls = input.attachmentKind === "image" ? input.attachmentUrls ?? [] : [];
+    // Kept for the turn that will look at them. If they cannot be kept, the
+    // picture is one the model does not get to see, and the owner is told.
+    await saveAttachmentUrls(claim.id, imageUrls).catch((error) => {
+      const name = error instanceof Error ? error.name : "Error";
+      console.error(`[Triage] Could not keep a picture's address (${name})`);
+    });
     return {
       prepared,
       senderId: input.senderId,
       logId: claim.id,
       claimedAt: claim.createdAt,
-      messageText: input.messageText,
+      // A picture has no words: the model is shown its label, and the picture.
+      messageText: input.attachmentKind ? shownText : input.messageText,
       shownText,
-      attachmentKind: input.attachmentKind,
+      attachmentKinds: input.attachmentKind ? [input.attachmentKind] : [],
+      imageUrls,
       batchIds: [],
     };
   } catch (error) {
@@ -489,6 +533,16 @@ async function resume(logId: string): Promise<TriageOutcome | null> {
     });
   }
 
+  // Pictures and files sent along with the words are part of the same turn.
+  const kindOf = (w: { messageText: string }) => KIND_OF_LABEL.get(w.messageText.trim());
+  const imageUrls = (
+    await Promise.all(
+      typed
+        .filter((w) => kindOf(w) === "image")
+        .map((w) => getAttachmentUrls(w.id).catch((): string[] => []))
+    )
+  ).flat();
+
   const texts = typed.map((w) => w.messageText);
   return handle({
     prepared,
@@ -497,12 +551,16 @@ async function resume(logId: string): Promise<TriageOutcome | null> {
     claimedAt: last.createdAt,
     messageText: texts.join("\n"),
     shownText: texts.join(" ／ "),
+    attachmentKinds: typed.flatMap((w) => kindOf(w) ?? []),
+    imageUrls,
     batchIds: merged.map((w) => w.id),
   });
 }
 
 async function handle(claimed: Claimed): Promise<TriageOutcome> {
   const { prepared, senderId, logId, claimedAt, messageText, shownText, batchIds } = claimed;
+  const { attachmentKinds, imageUrls } = claimed;
+  const hasAttachment = attachmentKinds.length > 0;
   const { account, mode, priorLogs, senderName, asked } = prepared;
   /** The rows that make up the message being handled: never "earlier turns". */
   const ownRows = [logId, ...batchIds];
@@ -528,10 +586,17 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
   // Tell the owner. A person's messages are stacked into one notice, and the
   // phone rings at most once per person inside the cooldown (see notify.ts);
   // `ring` is for the notice that must not arrive silently. `draft` is left
-  // out to keep whatever draft is already waiting under the notice.
+  // out to keep whatever draft is already waiting under the notice. `handled`
+  // is what was answered or done already, and `seen` what a picture showed:
+  // with those the notice tells him, and asks nothing of him.
   const tellOwner = (
     reason: string,
-    options: { ring?: boolean; draft?: NoticeDraft | null } = {}
+    options: {
+      ring?: boolean;
+      draft?: NoticeDraft | null;
+      handled?: Handled;
+      seen?: string | null;
+    } = {}
   ) =>
     notifyOwner(
       {
@@ -541,6 +606,8 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
         messageText: shownText,
         reason,
         ...(options.draft === undefined ? {} : { draft: options.draft }),
+        ...(options.handled ? { handled: options.handled } : {}),
+        ...(options.seen ? { seen: options.seen } : {}),
       },
       { ring: options.ring ?? false }
     );
@@ -592,46 +659,25 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
         return [];
       }));
 
-  // A reply for the owner to approve, written only where the owner can act on
-  // it: full mode, with a model. Failing to write one is never an error — the
-  // notice goes out without it.
-  const writeDraft = async (reason: string) => {
-    if (mode !== "full" || !isAiConfigured()) return null;
-    try {
-      const [pages, history, tutorials] = await Promise.all([
-        loadPages(),
-        loadHistory(),
-        loadTutorials(account.id),
-      ]);
-      // What the person already holds is not offered to them again.
-      const held = new Set(pages.map((p) => p.key));
-      return await draftWithOffer({
-        message: messageText,
-        reason,
-        pages: pages.map((p) => ({ title: p.title, url: p.url, content: p.content })),
-        history,
-        tutorials: tutorials.filter((tutorial) => !held.has(tutorial.key)),
-      });
-    } catch (error) {
-      console.error("[Triage] Could not prepare a draft:", error);
-      return null;
-    }
-  };
-
-  // Hand the message to the owner: nothing is sent to the person. With a
-  // draft, the row is written before the notice goes out, so the buttons
-  // under the notice always find the draft they are for.
+  // Hand the message to the owner: nothing is sent to the person. `draft` is
+  // a reply that was written but may not go out by itself; the row is written
+  // before the notice goes out, so the buttons under the notice always find
+  // the draft they are for.
   const escalate = async (
     category: string,
     reason: string,
-    options: { draft?: boolean } = {}
+    options: {
+      draft?: { text: string; offeredKey: string | null };
+      seen?: string | null;
+    } = {}
   ): Promise<TriageOutcome> => {
-    const drafted = options.draft === false ? null : await writeDraft(reason);
+    const drafted = options.draft ?? null;
+    const seen = options.seen ?? null;
     if (!drafted) {
-      await notify(reason);
+      await tellOwner(reason, { seen });
       return record(category, "ESCALATED", { reason });
     }
-    const text = drafted.draft;
+    const { text } = drafted;
     // One draft per person: this message's draft replaces those of earlier ones.
     await dropDrafts({ olderThan: claimedAt });
     let outcome: TriageOutcome;
@@ -649,7 +695,7 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
       await notify(reason);
       throw error;
     }
-    await tellOwner(reason, { draft: { logId, text, at: claimedAt.getTime() } });
+    await tellOwner(reason, { seen, draft: { logId, text, at: claimedAt.getTime() } });
     return outcome;
   };
 
@@ -657,11 +703,13 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
   // gets no reply and no notice — checked before anything else, because it
   // often arrives seconds after the owner's own reply, in a conversation that
   // would otherwise be flagged to them.
-  if (!claimed.attachmentKind && looksLikeAutoReply(messageText)) {
+  if (!hasAttachment && looksLikeAutoReply(messageText)) {
     return record("auto_reply", "IGNORED", { reason: REASON.autoReply });
   }
 
-  const canned = claimed.attachmentKind ? null : classifyCanned(messageText);
+  // Words that came with a picture are about the picture: no phrase rule
+  // settles them.
+  const canned = hasAttachment ? null : classifyCanned(messageText);
   // "The link never came" and "I followed you" match a phrase list too, but
   // they are no pleasantries: the person is waiting for a link. Wherever a
   // pleasantry would be passed over in silence, these are not.
@@ -688,13 +736,6 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
       await notify(reason);
     }
     return record(canned ?? "other", "SKIPPED_OWNER_ACTIVE", { reason });
-  }
-
-  // A picture or a file: usually the screenshot someone was asked for. Nobody
-  // but the owner can look at it.
-  if (claimed.attachmentKind) {
-    await notify(REASON.attachment);
-    return record("attachment", "ESCALATED", { reason: REASON.attachment });
   }
 
   // What counts as "already sent" to this person. A dry run counts its own
@@ -795,7 +836,8 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
     if (whenRepeated === "ignore") {
       return record(category, "IGNORED", { reason: reason ?? REASON.repeated });
     }
-    if (whenRepeated === "tell-owner") return escalate(category, reason ?? REASON.repeated);
+    // The line did not help the first time: this one needs an answer.
+    if (whenRepeated === "tell-owner") return respond(category, reason ?? REASON.repeated);
     return record(category, "ESCALATED", { reason: reason ?? REASON.repeated });
   };
 
@@ -872,16 +914,20 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
     return sayOnce("wants_human", "handoff", reason, "owner-already-told");
   };
 
-  // Send a campaign's own message to this person, the way a tap on its button
-  // would: the worker checks whether they follow, and sends the link if they
-  // do and the follow prompt with its button if they do not. Because nobody
-  // tapped anything here, only a confirmed follower gets the link.
+  // Send a campaign's link to this person. The worker checks whether they
+  // follow: a confirmed follower gets the link, anyone else is asked to
+  // follow first and to say so. Both go out as plain text, not as the
+  // campaign's buttons: Instagram on a computer does not show those, and
+  // "I cannot open it on my computer" is one of the reasons to be here.
+  // `offer` is the offer this send fulfils; it is opened again for someone
+  // who has to follow first, so that their "I followed" still gets it.
   const sendCampaign = async (
     category: string,
     automationId: string,
     mark: string,
     reason: string,
-    pageKey: string | null = null
+    pageKey: string | null = null,
+    offer: string | null = null
   ): Promise<TriageOutcome> => {
     if (await atDailyCap()) {
       await notify(REASON.cap);
@@ -898,6 +944,8 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
           userId: senderId,
           payload: `followcheck:${automationId}`,
           strictFollow: true,
+          plainText: true,
+          ...(offer ? { offer } : {}),
         },
         { jobId: `triage_send_${automationId}_${logId}` }
       );
@@ -913,7 +961,8 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
   // not help, and the owner looks.
   const resendLink = async (
     category: "missing_link" | "followed",
-    reason: string
+    reason: string,
+    seen: string | null = null
   ): Promise<TriageOutcome> => {
     const campaign = priorLogs.find((log) => log.automation.isActive)?.automation;
     if (!campaign) return escalate(category, REASON.noCampaign);
@@ -926,7 +975,10 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
     const outcome = await sendCampaign(category, campaign.id, RESEND_MARK, reason);
     // Handled, and the owner hears of it all the same: he asked to (11-26).
     if (outcome.action === "REPLIED") {
-      await notify(category === "followed" ? REASON.followedTold : REASON.resentTold);
+      await tellOwner(category === "followed" ? REASON.followedTold : REASON.resentTold, {
+        seen,
+        handled: { kind: "did", text: DID.resent },
+      });
     }
     return outcome;
   };
@@ -959,14 +1011,99 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
       loadPages(),
     ]);
     if (!campaignId || pages.some((page) => page.key === QUOTA_TUTORIAL_PAGE_KEY)) {
-      return escalate("quota", reason);
+      return respond("quota", reason);
     }
     const outcome = await sayOnce("quota", "quota_offer", reason, "tell-owner");
     if (outcome.action === "REPLIED") {
       await markOffered(account.instagramId, senderId, "quota");
+      // The offer is now the open question: a "yes" takes it, and is no
+      // longer read as wanting the owner in person.
+      await clearAskedHuman(account.instagramId, senderId);
     }
     return outcome;
   };
+
+  // What the page does not answer. The model answers it itself, in the
+  // owner's voice, and he is told afterwards (his rule, 11-29: asked how
+  // something works, he asks the model too). It decides first whose the
+  // message is: a collaboration, a price, a favour, anything it is not sure
+  // of stay his and get no reply. A reply that may not go out by itself is
+  // shown to him as a draft, the way every reply once was.
+  const respond = async (
+    category: string,
+    reason: string,
+    images: FetchedImage[] = []
+  ): Promise<TriageOutcome> => {
+    // Only where a reply could go out. Everywhere else the owner is told.
+    if (mode !== "full" || !isAiConfigured()) return escalate(category, reason);
+
+    let written: Awaited<ReturnType<typeof writeReply>> = null;
+    try {
+      const [pages, history, tutorials] = await Promise.all([
+        loadPages(),
+        loadHistory(),
+        loadTutorials(account.id),
+      ]);
+      // What the person already holds is not offered to them again.
+      const held = new Set(pages.map((p) => p.key));
+      written = await writeReply({
+        message: messageText,
+        reason,
+        pages: pages.map((p) => ({ title: p.title, url: p.url, content: p.content })),
+        history,
+        asked,
+        tutorials: tutorials.filter((tutorial) => !held.has(tutorial.key)),
+        images,
+      });
+    } catch (error) {
+      console.error("[Triage] Could not write a reply:", error);
+    }
+    if (!written) return escalate(category, reason);
+
+    const seen = written.seen || null;
+    const why = written.why || reason;
+    if (written.resend) return resendLink("missing_link", why, seen);
+    if (written.owner) return escalate(category, why, { seen });
+    if (written.hold) {
+      return escalate(category, `${why}｜${written.hold}`, {
+        seen,
+        draft: { text: written.reply, offeredKey: written.offeredKey },
+      });
+    }
+
+    const outcome = await deliver(category, written.reply, {
+      reason: why,
+      pageKey: written.offeredKey,
+    });
+    if (outcome.action === "REPLIED") {
+      if (written.offeredKey) {
+        // The offer is the open question now: a "yes" takes it, and is no
+        // longer read as wanting the owner in person.
+        await markOffered(account.instagramId, senderId, written.offeredKey);
+        await clearAskedHuman(account.instagramId, senderId);
+      }
+      await tellOwner(why, { seen, handled: { kind: "auto", text: written.reply } });
+    } else if (outcome.action === "FAILED") {
+      // Nobody approved this reply, so nobody would know it never arrived.
+      await tellOwner(REASON.replyNotSent, { seen });
+    }
+    return outcome;
+  };
+
+  // Pictures, videos, voice notes, files. A picture the model can look at —
+  // it is usually the screenshot of whatever went wrong — and the message is
+  // then answered like any other the page does not settle. A video, a voice
+  // note or a file it cannot open, and nobody but the owner can.
+  if (hasAttachment) {
+    const onlyPictures = attachmentKinds.every((kind) => kind === "image");
+    const images =
+      onlyPictures && mode === "full" && isAiConfigured() ? await fetchImages(imageUrls) : [];
+    if (images.length === 0) {
+      await notify(REASON.attachment);
+      return record("attachment", "ESCALATED", { reason: REASON.attachment });
+    }
+    return respond("attachment", REASON.picture, images);
+  }
 
   // We asked "do you want the owner?" — a plain yes or no answers that question.
   if (askedHuman) {
@@ -979,12 +1116,14 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
     }
   }
 
-  // A tutorial was offered: the quota one by us, or one of the owner's in a
-  // draft he sent. A plain yes takes it, a plain no closes the offer and the
-  // message is handled like any other.
+  // A tutorial was offered: the quota one, or one of the owner's that fits
+  // what the person asked about. A plain yes takes it — and so does "I
+  // followed" from someone who was asked to follow first. A plain no closes
+  // the offer and the message is handled like any other.
   const offered = await getOffered(account.instagramId, senderId);
   if (offered) {
     const takesIt =
+      canned === "followed" ||
       answersYes(messageText) ||
       (messageText.trim().length <= OFFER_ANSWER_MAX_CHARS &&
         !/[?？]/.test(messageText) &&
@@ -995,7 +1134,14 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
       if (offered === "quota") {
         const campaignId = await findCampaignForPage(QUOTA_TUTORIAL_PAGE_KEY);
         if (!campaignId) return escalate("quota", REASON.noCampaign);
-        return sendCampaign("quota", campaignId, TUTORIAL_MARK, REASON.offerTaken);
+        return sendCampaign(
+          "quota",
+          campaignId,
+          TUTORIAL_MARK,
+          REASON.offerTaken,
+          null,
+          "quota"
+        );
       }
       const campaignId = await findCampaignForPage(offered);
       if (!campaignId) return escalate("tutorial", REASON.noCampaign);
@@ -1004,10 +1150,13 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
         campaignId,
         OFFERED_MARK,
         REASON.tutorialTaken,
+        offered,
         offered
       );
       // The owner asked to hear about everything to do with tutorials.
-      if (outcome.action === "REPLIED") await notify(REASON.tutorialTaken);
+      if (outcome.action === "REPLIED") {
+        await tellOwner(REASON.tutorialTaken, { handled: { kind: "did", text: DID.tutorialSent } });
+      }
       return outcome;
     }
     if (answersNo(messageText)) await clearOffered(account.instagramId, senderId);
@@ -1063,9 +1212,9 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
           case "quota":
             return offerTutorial(verdict.reason);
           case "tutorial":
-            // The owner asked to hear of every one of these (11-26): no reply
-            // goes out, and the draft may offer a tutorial he has made.
-            return escalate(
+            // Answered with an offer of the tutorial he has made on it, if he
+            // has one; he hears of every one of these (his rule, 11-26).
+            return respond(
               "tutorial",
               verdict.reason ? `問教學的事：${verdict.reason}` : REASON.tutorial
             );
@@ -1122,10 +1271,10 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
     }
   }
 
-  // Collaboration, courses, complaints, anything unclear: no reply goes out,
-  // the owner hears about it — with a draft they can send as it is. A model
-  // that has just failed is not asked again for the draft.
-  return escalate("other", escalationReason, { draft: !modelFailed });
+  // Everything else. A model that has just failed is not asked again: the
+  // owner hears about the message as it is.
+  if (modelFailed) return escalate("other", escalationReason);
+  return respond("other", escalationReason);
 }
 
 type PageSource = {

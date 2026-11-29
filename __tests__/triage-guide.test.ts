@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildMessages, linksComeFromPages } from "@/lib/triage/ai";
-import { buildDraftMessages } from "@/lib/triage/draft";
+import { buildReplyMessages } from "@/lib/triage/reply";
 import { AI_DISCLOSURE_REPLY, CANNED_REPLIES, HANDOFF_REPLY } from "@/lib/triage/config";
 import {
   GUIDE_AS_PAGE,
@@ -72,7 +72,9 @@ describe("what the model is given of it", () => {
   it("stays short enough to send with every message", () => {
     expect(REPLY_GUIDE.length).toBeLessThanOrEqual(4000);
     // And no request is sent the whole of it.
-    expect(guideBlock(["tone", "answers", "ownerOnly"]).length).toBeLessThan(REPLY_GUIDE.length);
+    expect(guideBlock(["tone", "answers", "unanswered", "ownerOnly"]).length).toBeLessThan(
+      REPLY_GUIDE.length
+    );
     expect(guideBlock(["tone", "situations"]).length).toBeLessThan(REPLY_GUIDE.length);
   });
 
@@ -92,7 +94,7 @@ describe("what the model is given of it", () => {
 
   it("closes all three sets of rules, each with the sections it needs", () => {
     const sorting = buildMessages("q", [{ title: "t", content: "c" }])[0].content;
-    const drafting = buildDraftMessages({
+    const replying = buildReplyMessages({
       message: "q",
       reason: null,
       pages: [],
@@ -101,9 +103,12 @@ describe("what the model is given of it", () => {
     const wording = buildLineMessages({ kind: "thanks", message: "謝謝", history: [] })[0]
       .content;
 
-    const knowledge = guideBlock(["tone", "answers", "ownerOnly"]);
-    expect(sorting.endsWith(knowledge)).toBe(true);
-    expect(drafting.endsWith(knowledge)).toBe(true);
+    expect(sorting.endsWith(guideBlock(["tone", "answers", "ownerOnly"]))).toBe(true);
+    // Only the one that answers what the page does not is told how far it may go.
+    expect(replying.endsWith(guideBlock(["tone", "answers", "unanswered", "ownerOnly"]))).toBe(
+      true
+    );
+    expect(sorting).not.toContain("## 頁面沒寫的問題");
     expect(wording.endsWith(guideBlock(["tone", "situations"]))).toBe(true);
 
     // The one that sorts has no use for how a fixed line is worded, and the
@@ -124,8 +129,22 @@ describe("what the model is given of it", () => {
   it("says in the owner's words what he decided on 2026-11-26", () => {
     const tone = sectionOf(REPLY_GUIDE, GUIDE_SECTIONS.tone);
     expect(tone).toContain("對方寫英文，就用英文回");
-    expect(sectionOf(REPLY_GUIDE, GUIDE_SECTIONS.ownerOnly)).toContain("問教學的事");
-    expect(sectionOf(REPLY_GUIDE, GUIDE_SECTIONS.situations)).toContain("對方說沒收到留言的連結");
+  });
+
+  it("says in his words what he decided on 2026-11-29", () => {
+    const unanswered = sectionOf(REPLY_GUIDE, GUIDE_SECTIONS.unanswered);
+    expect(unanswered).toContain("AI 懂的就直接回答，不用寫草稿給我看，回完通知我就好");
+    expect(unanswered).toContain("問教學的事");
+    expect(unanswered).toContain("不用主動說是 AI 在回");
+    const ownerOnly = sectionOf(REPLY_GUIDE, GUIDE_SECTIONS.ownerOnly);
+    for (const his of ["合作", "報價", "課程", "香港", "要我本人出面或決定的事"]) {
+      expect(ownerOnly).toContain(his);
+    }
+    expect(ownerOnly).not.toContain("問教學的事");
+    const situations = sectionOf(REPLY_GUIDE, GUIDE_SECTIONS.situations);
+    expect(situations).toContain("對方說沒收到留言的連結");
+    expect(situations).toContain("在電腦上打不開或看不到按鈕");
+    expect(situations).toContain("純文字");
   });
 });
 

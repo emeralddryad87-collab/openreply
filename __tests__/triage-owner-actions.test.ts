@@ -425,6 +425,39 @@ describe("the buttons under a notice", () => {
 
   describe("a draft that offers one of the owner's tutorials", () => {
     const OFFER_KEY = "triage:offer:ig_1:user_1";
+    const ASKED_KEY = "triage:asked-human:ig_1:user_1";
+
+    // Found after the release of 2026-11-26: the person had been asked "do you
+    // want the owner?" that morning, so their "要" to the offer handed them to
+    // the owner instead of sending the tutorial.
+    it("closes 'do you want the owner?', so the person's yes takes the offer", async () => {
+      await fakeRedis.set(ASKED_KEY, "1", "EX", 12 * 3600);
+      await escalated({ pageKey: "K26", replyText: "我有做過剪片的教學哦，要的話我把連結傳給你～" });
+      await tap("s");
+      await tap("y");
+
+      expect(await fakeRedis.get(ASKED_KEY)).toBeNull();
+      expect(await fakeRedis.get(OFFER_KEY)).toBe("K26");
+    });
+
+    it("closes it for a draft that offers nothing as well: the owner has answered in person", async () => {
+      await fakeRedis.set(ASKED_KEY, "1", "EX", 12 * 3600);
+      await escalated();
+      await tap("s");
+      await tap("y");
+
+      expect(await fakeRedis.get(ASKED_KEY)).toBeNull();
+    });
+
+    it("leaves it open when the reply did not go out", async () => {
+      mockSendDirectMessage.mockRejectedValue(new Error("nope"));
+      await fakeRedis.set(ASKED_KEY, "1", "EX", 12 * 3600);
+      await escalated({ pageKey: "K26" });
+      await tap("s");
+      await tap("y");
+
+      expect(await fakeRedis.get(ASKED_KEY)).toBe("1");
+    });
 
     it("opens the offer when it is sent as drafted, so the person's yes gets that tutorial", async () => {
       await escalated({ pageKey: "K26", replyText: "我有做過剪片的教學哦，要的話我把連結傳給你～" });

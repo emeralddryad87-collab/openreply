@@ -7,12 +7,12 @@ const {
   mockNotifyOwner,
   mockAnswerFromPages,
   mockIsAiConfigured,
-  mockDraftReply,
+  mockWriteReply,
+  mockFetchImages,
   mockDropPendingDrafts,
   mockQueueAdd,
   mockWriteLine,
   mockLoadTutorials,
-  draftOffer,
 } = vi.hoisted(() => ({
   mockPrisma: {
     instagramAccount: { findUnique: vi.fn() },
@@ -41,17 +41,18 @@ const {
     markOffered: vi.fn(),
     clearOffered: vi.fn(),
     claimResend: vi.fn(),
+    saveAttachmentUrls: vi.fn(),
+    getAttachmentUrls: vi.fn(),
   },
   mockNotifyOwner: vi.fn(),
   mockAnswerFromPages: vi.fn(),
   mockIsAiConfigured: vi.fn(),
-  mockDraftReply: vi.fn(),
+  mockWriteReply: vi.fn(),
+  mockFetchImages: vi.fn(),
   mockDropPendingDrafts: vi.fn(),
   mockQueueAdd: vi.fn(),
   mockWriteLine: vi.fn(),
   mockLoadTutorials: vi.fn(),
-  // The tutorial the next draft offers to send, by its page key.
-  draftOffer: { key: null as string | null },
 }));
 
 vi.mock("@/lib/db/client", () => ({ prisma: mockPrisma }));
@@ -63,14 +64,8 @@ vi.mock("@/lib/triage/ai", () => ({
   answerFromPages: mockAnswerFromPages,
   isAiConfigured: mockIsAiConfigured,
 }));
-// A draft is its text (mockDraftReply) and the tutorial it offers, if any.
-vi.mock("@/lib/triage/draft", () => ({
-  draftReply: mockDraftReply,
-  draftWithOffer: async (input: unknown) => {
-    const draft = await mockDraftReply(input);
-    return draft ? { draft, offeredKey: draftOffer.key } : null;
-  },
-}));
+vi.mock("@/lib/triage/reply", () => ({ writeReply: mockWriteReply }));
+vi.mock("@/lib/triage/attachments", () => ({ fetchImages: mockFetchImages }));
 // The owner's own sentences are the real ones; only the writing is stubbed.
 vi.mock("@/lib/triage/wording", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/triage/wording")>()),
@@ -122,7 +117,6 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** When the message under test was claimed. */
 const CLAIMED_AT = new Date("2026-11-25T03:00:00Z");
-const DRAFT = "可以呀～你是想合作哪一種形式呢？";
 
 /** The account row as triage reads it, with the given stored mode (null = no setting row). */
 function setMode(mode: string | null) {
@@ -193,7 +187,28 @@ beforeEach(() => {
   }));
   mockLoadTutorials.mockReset();
   mockLoadTutorials.mockResolvedValue([]);
-  draftOffer.key = null;
+  // No reply written unless a test asks for one: the message is then the
+  // owner's, which is also what a writer that fails looks like.
+  mockWriteReply.mockReset();
+  mockWriteReply.mockResolvedValue(null);
+  mockFetchImages.mockReset();
+  mockFetchImages.mockResolvedValue([]);
+  mockState.saveAttachmentUrls.mockReset();
+  mockState.saveAttachmentUrls.mockResolvedValue(undefined);
+  mockState.getAttachmentUrls.mockReset();
+  mockState.getAttachmentUrls.mockResolvedValue([]);
+});
+
+/** What the reply writer decided, for a test to hand back. */
+const wrote = (over: Record<string, unknown> = {}) => ({
+  reply: "",
+  owner: false,
+  resend: false,
+  offeredKey: null,
+  seen: "",
+  why: "",
+  hold: null,
+  ...over,
 });
 
 /** The count calls that decide the daily cap and "said once": not the other two. */
@@ -236,7 +251,6 @@ describe("runTriage", () => {
     mockQueueAdd.mockResolvedValue({});
     // No draft unless a test asks for one, which is also what a model that
     // declines to write one looks like.
-    mockDraftReply.mockResolvedValue(null);
     mockDropPendingDrafts.mockResolvedValue(0);
     mockPrisma.dmLog.findMany.mockResolvedValue([PRIOR_LOG]);
     mockPrisma.triagePage.findMany.mockResolvedValue([
@@ -407,6 +421,7 @@ describe("runTriage", () => {
             userId: "user_1",
             payload: "followcheck:auto_1",
             strictFollow: true,
+            plainText: true,
           },
           { jobId: "triage_send_auto_1_log_1" }
         );
@@ -415,9 +430,10 @@ describe("runTriage", () => {
         expect(mockAnswerFromPages).not.toHaveBeenCalled();
         // The owner hears of it all the same, without his phone ringing: his rule (11-26).
         expect(mockNotifyOwner).toHaveBeenCalledTimes(1);
-        expect(mockNotifyOwner.mock.calls[0][0].reason).toBe(
-          "對方打字說已經追蹤，已經幫他重傳了：有追蹤的拿到連結，沒追蹤的拿到按鈕那一則"
-        );
+        expect(mockNotifyOwner.mock.calls[0][0]).toMatchObject({
+          reason: "對方打字說已經追蹤，已經幫他重傳了：有追蹤的拿到連結，沒追蹤的拿到按鈕那一則",
+          handled: { kind: "did", text: "已用純文字重傳他那支的連結（還沒追蹤的話，是先請他追蹤）" },
+        });
         expect(mockNotifyOwner.mock.calls[0][1]).toEqual({ ring: false });
       }
     );
@@ -685,7 +701,7 @@ describe("runTriage", () => {
   describe("pictures and files", () => {
     const picture = { ...INPUT, messageText: "", attachmentKind: "image" as const };
 
-    it("tells the owner about a screenshot, since nobody else can look at it", async () => {
+    it("tells the owner about a picture it could not get to look at", async () => {
       const outcome = await runTriage(picture);
       expect(outcome).toMatchObject({ category: "attachment", action: "ESCALATED" });
       expect(sent()).toEqual([]);
@@ -795,28 +811,30 @@ describe("runTriage", () => {
     });
   });
 
-  describe("a draft for the owner to approve", () => {
-    const other = (reason = "合作，要本人回") =>
+  describe("what the page does not answer", () => {
+    const other = (reason = "頁面沒有寫") =>
       mockAnswerFromPages.mockResolvedValue({ category: "other", answer: null, reason });
     const order = (mock: { mock: { invocationCallOrder: number[] } }) =>
       mock.mock.invocationCallOrder[0];
+    const ANSWER = "裝好後在終端機打 claude --version，有跳版本號就是成功了哦～";
 
     beforeEach(() => {
       other();
-      mockDraftReply.mockResolvedValue(DRAFT);
+      mockWriteReply.mockResolvedValue(wrote({ reply: ANSWER, why: "回答怎麼確認安裝" }));
     });
 
-    it("hands the message over with a draft, and sends nothing itself", async () => {
-      const outcome = await send("想找你合作");
+    // The owner's rule (11-29): asked how something works, he asks the model
+    // too. So it answers, and he is told afterwards.
+    it("is answered by the model, without a draft, and the owner is told what was said", async () => {
+      const outcome = await send("裝好之後要怎麼確認有成功");
 
-      expect(outcome).toEqual({ category: "other", action: "ESCALATED", replyText: DRAFT });
-      expect(sent()).toEqual([]);
-      expect(mockState.markBotActivity).not.toHaveBeenCalled();
+      expect(outcome).toEqual({ category: "other", action: "REPLIED", replyText: ANSWER });
+      expect(sent()).toEqual([ANSWER]);
       expect(logged()).toMatchObject({
         category: "other",
-        action: "ESCALATED",
-        replyText: DRAFT,
-        reason: "合作，要本人回",
+        action: "REPLIED",
+        replyText: ANSWER,
+        reason: "回答怎麼確認安裝",
       });
       expect(mockNotifyOwner).toHaveBeenCalledTimes(1);
       expect(mockNotifyOwner.mock.calls[0]).toEqual([
@@ -824,27 +842,37 @@ describe("runTriage", () => {
           instagramAccountId: "ig_1",
           senderId: "user_1",
           senderName: "fan",
-          messageText: "想找你合作",
-          reason: "合作，要本人回",
-          draft: { logId: "log_1", text: DRAFT, at: CLAIMED_AT.getTime() },
+          messageText: "裝好之後要怎麼確認有成功",
+          reason: "回答怎麼確認安裝",
+          handled: { kind: "auto", text: ANSWER },
         },
         { ring: false },
       ]);
     });
 
-    it("writes the draft onto the row before the notice goes out, so its buttons always find it", async () => {
-      await send("想找你合作");
-      expect(order(mockPrisma.triageLog.update)).toBeLessThan(order(mockNotifyOwner));
+    it("marks the conversation bot-active first, and tells the owner only once the reply is out", async () => {
+      await send("裝好之後要怎麼確認有成功");
+      expect(order(mockState.markBotActivity)).toBeLessThan(order(mockSendDirectMessage));
+      expect(order(mockSendDirectMessage)).toBeLessThan(order(mockNotifyOwner));
     });
 
-    it("gives the writer the message, why it was handed over, the page and its link", async () => {
-      await send("請問可以跟你合作嗎");
-      expect(mockDraftReply).toHaveBeenCalledTimes(1);
-      expect(mockDraftReply.mock.calls[0][0]).toMatchObject({
-        message: "請問可以跟你合作嗎",
-        reason: "合作，要本人回",
+    it("gives the writer the message, why it was left, the page, the question we asked and the tutorials", async () => {
+      mockLoadTutorials.mockResolvedValue([
+        { key: "K26", title: "讓 Claude 幫你剪影片：我的做法" },
+        { key: "K36", title: "三個音效外掛" },
+      ]);
+      await send("裝好之後要怎麼確認有成功");
+
+      expect(mockWriteReply).toHaveBeenCalledTimes(1);
+      expect(mockWriteReply.mock.calls[0][0]).toEqual({
+        message: "裝好之後要怎麼確認有成功",
+        reason: "頁面沒有寫",
         pages: [{ title: "三個音效外掛", url: "https://example.com/page", content: "安裝步驟…" }],
         history: [],
+        asked: FOLLOW_UP,
+        // Without the one the person already holds.
+        tutorials: [{ key: "K26", title: "讓 Claude 幫你剪影片：我的做法" }],
+        images: [],
       });
     });
 
@@ -856,9 +884,9 @@ describe("runTriage", () => {
         { messageText: "謝謝", action: "REPLIED", replyText: THANKS },
         { messageText: "在嗎", action: "SKIPPED_CAP", replyText: "沒發出去的" },
       ]);
-      await send("想找你合作");
+      await send("裝好之後要怎麼確認有成功");
 
-      expect(mockDraftReply.mock.calls[0][0].history).toEqual([
+      expect(mockWriteReply.mock.calls[0][0].history).toEqual([
         { from: "them", text: "在嗎" },
         { from: "them", text: "謝謝" },
         { from: "us", text: THANKS },
@@ -874,104 +902,195 @@ describe("runTriage", () => {
       });
     });
 
-    it("replaces the drafts of this person's earlier messages, and only earlier ones", async () => {
-      await send("想找你合作");
-      expect(mockDropPendingDrafts).toHaveBeenCalledTimes(1);
-      expect(mockDropPendingDrafts).toHaveBeenCalledWith(
-        { accountId: "acct_row", senderId: "user_1" },
-        { olderThan: CLAIMED_AT }
-      );
-      expect(order(mockDropPendingDrafts)).toBeLessThan(order(mockPrisma.triageLog.update));
+    it("keeps the sorting step's reason when the writer gives none", async () => {
+      mockWriteReply.mockResolvedValue(wrote({ reply: ANSWER }));
+      await send("裝好之後要怎麼確認有成功");
+      expect(logged().reason).toBe("頁面沒有寫");
     });
 
-    it("still hands the message over when an old draft cannot be dropped", async () => {
-      mockDropPendingDrafts.mockRejectedValue(new Error("db blip"));
-      const outcome = await send("想找你合作");
-      expect(outcome?.action).toBe("ESCALATED");
-      expect(mockNotifyOwner.mock.calls[0][0].draft).toMatchObject({ text: DRAFT });
-    });
-
-    it("still tells the owner, plainly, when the draft cannot be stored", async () => {
-      mockPrisma.triageLog.update.mockRejectedValue(new Error("db blip"));
-      await expect(send("想找你合作")).resolves.toBeNull();
-
-      expect(sent()).toEqual([]);
-      expect(mockNotifyOwner).toHaveBeenCalledTimes(1);
-      // No buttons for a draft that is not there to be sent.
-      expect(mockNotifyOwner.mock.calls[0][0]).not.toHaveProperty("draft");
-    });
-
-    it("sends the notice without a draft when there is none to offer", async () => {
-      mockDraftReply.mockResolvedValue(null);
-      const outcome = await send("c");
-
-      expect(outcome).toEqual({ category: "other", action: "ESCALATED", replyText: null });
-      expect(logged().replyText).toBeNull();
-      expect(mockNotifyOwner).toHaveBeenCalledTimes(1);
-      // No word about a draft: one already waiting under the notice stays.
-      expect(mockNotifyOwner.mock.calls[0][0]).not.toHaveProperty("draft");
-      expect(mockDropPendingDrafts).not.toHaveBeenCalled();
-    });
-
-    it("still tells the owner when preparing the draft blows up", async () => {
-      mockDraftReply.mockRejectedValue(new Error("writer blew up"));
-      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-      const outcome = await send("想找你合作");
-      errorSpy.mockRestore();
-
-      expect(outcome?.action).toBe("ESCALATED");
-      expect(mockNotifyOwner).toHaveBeenCalledTimes(1);
-      expect(mockNotifyOwner.mock.calls[0][0]).not.toHaveProperty("draft");
-    });
-
-    it("offers one when the sender is still stuck after being asked which step", async () => {
+    it("answers someone who is still stuck after being asked which step", async () => {
       alreadySent({ lines: [STUCK] });
       const outcome = await send("還是看不懂");
 
-      expect(outcome?.action).toBe("ESCALATED");
-      expect(sent()).toEqual([]);
-      expect(mockDraftReply.mock.calls[0][0]).toMatchObject({
+      expect(outcome?.action).toBe("REPLIED");
+      expect(sent()).toEqual([ANSWER]);
+      expect(mockWriteReply.mock.calls[0][0]).toMatchObject({
         message: "還是看不懂",
         reason: "問過哪一步卡住了，對方還是說不會",
       });
-      expect(mockNotifyOwner.mock.calls[0][0].draft).toMatchObject({ text: DRAFT });
     });
 
-    describe("is not written", () => {
+    it("counts toward the day's automatic replies: past the limit the owner is told instead", async () => {
+      alreadySent({ replies: 6 });
+      const outcome = await send("裝好之後要怎麼確認有成功");
+
+      expect(outcome?.action).toBe("SKIPPED_CAP");
+      expect(sent()).toEqual([]);
+      expect(mockNotifyOwner).toHaveBeenCalledTimes(1);
+      expect(mockNotifyOwner.mock.calls[0][0]).not.toHaveProperty("handled");
+    });
+
+    // Nobody approved the reply, so nobody would know it never arrived.
+    it("tells the owner when Instagram refuses the reply, and does not call it handled", async () => {
+      mockSendDirectMessage.mockRejectedValue(new Error("Meta said no"));
+      const outcome = await send("裝好之後要怎麼確認有成功");
+
+      expect(outcome?.action).toBe("FAILED");
+      expect(mockNotifyOwner).toHaveBeenCalledTimes(1);
+      expect(mockNotifyOwner.mock.calls[0][0]).toMatchObject({
+        reason: "AI 寫了回覆，但 Instagram 沒有送出去，請到 IG 看一下",
+      });
+      expect(mockNotifyOwner.mock.calls[0][0]).not.toHaveProperty("handled");
+    });
+
+    describe("when the message is the owner's", () => {
+      beforeEach(() => {
+        mockWriteReply.mockResolvedValue(wrote({ owner: true, why: "對方想談合作，要你本人回" }));
+      });
+
+      it("sends nothing, and tells him why", async () => {
+        const outcome = await send("想找你合作");
+
+        expect(outcome).toEqual({ category: "other", action: "ESCALATED", replyText: null });
+        expect(sent()).toEqual([]);
+        expect(mockState.markBotActivity).not.toHaveBeenCalled();
+        expect(logged()).toMatchObject({
+          action: "ESCALATED",
+          replyText: null,
+          reason: "對方想談合作，要你本人回",
+        });
+        expect(mockNotifyOwner.mock.calls[0]).toEqual([
+          {
+            instagramAccountId: "ig_1",
+            senderId: "user_1",
+            senderName: "fan",
+            messageText: "想找你合作",
+            reason: "對方想談合作，要你本人回",
+          },
+          { ring: false },
+        ]);
+      });
+
+      it("leaves a draft already waiting under the notice where it is", async () => {
+        await send("想找你合作");
+        expect(mockNotifyOwner.mock.calls[0][0]).not.toHaveProperty("draft");
+        expect(mockDropPendingDrafts).not.toHaveBeenCalled();
+      });
+    });
+
+    it("is the owner's when the writer has nothing: it failed, or said nothing usable", async () => {
+      mockWriteReply.mockResolvedValue(null);
+      const outcome = await send("c");
+
+      expect(outcome).toEqual({ category: "other", action: "ESCALATED", replyText: null });
+      expect(logged().reason).toBe("頁面沒有寫");
+      expect(mockNotifyOwner).toHaveBeenCalledTimes(1);
+      expect(mockNotifyOwner.mock.calls[0][0]).not.toHaveProperty("handled");
+    });
+
+    it("is the owner's when the writer blows up", async () => {
+      mockWriteReply.mockRejectedValue(new Error("writer blew up"));
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      const outcome = await send("裝好之後要怎麼確認有成功");
+      errorSpy.mockRestore();
+
+      expect(outcome?.action).toBe("ESCALATED");
+      expect(sent()).toEqual([]);
+      expect(mockNotifyOwner).toHaveBeenCalledTimes(1);
+    });
+
+    // A reply that hands out a tutorial page's own address, say: that link is
+    // the campaign's to send. It is kept for the owner, as every reply once was.
+    describe("a reply that may not go out by itself", () => {
+      const HELD = "連結在這裡哦～ https://example.com/page";
+
+      beforeEach(() => {
+        mockWriteReply.mockResolvedValue(
+          wrote({ reply: HELD, why: "對方要連結", hold: "回覆裡貼了教學頁的連結，要你看過才發" })
+        );
+      });
+
+      it("is shown to the owner as a draft, and nothing is sent", async () => {
+        const outcome = await send("可以再給我一次連結嗎");
+
+        expect(outcome).toEqual({ category: "other", action: "ESCALATED", replyText: HELD });
+        expect(sent()).toEqual([]);
+        expect(mockState.markBotActivity).not.toHaveBeenCalled();
+        expect(logged()).toMatchObject({
+          action: "ESCALATED",
+          replyText: HELD,
+          reason: "對方要連結｜回覆裡貼了教學頁的連結，要你看過才發",
+        });
+        expect(mockNotifyOwner).toHaveBeenCalledTimes(1);
+        expect(mockNotifyOwner.mock.calls[0][0]).toMatchObject({
+          draft: { logId: "log_1", text: HELD, at: CLAIMED_AT.getTime() },
+        });
+        expect(mockNotifyOwner.mock.calls[0][0]).not.toHaveProperty("handled");
+      });
+
+      it("is written onto the row before the notice goes out, so its buttons always find it", async () => {
+        await send("可以再給我一次連結嗎");
+        expect(order(mockPrisma.triageLog.update)).toBeLessThan(order(mockNotifyOwner));
+      });
+
+      it("replaces the drafts of this person's earlier messages, and only earlier ones", async () => {
+        await send("可以再給我一次連結嗎");
+        expect(mockDropPendingDrafts).toHaveBeenCalledTimes(1);
+        expect(mockDropPendingDrafts).toHaveBeenCalledWith(
+          { accountId: "acct_row", senderId: "user_1" },
+          { olderThan: CLAIMED_AT }
+        );
+        expect(order(mockDropPendingDrafts)).toBeLessThan(order(mockPrisma.triageLog.update));
+      });
+
+      it("still hands the message over when an old draft cannot be dropped", async () => {
+        mockDropPendingDrafts.mockRejectedValue(new Error("db blip"));
+        const outcome = await send("可以再給我一次連結嗎");
+        expect(outcome?.action).toBe("ESCALATED");
+        expect(mockNotifyOwner.mock.calls[0][0].draft).toMatchObject({ text: HELD });
+      });
+
+      it("still tells the owner, plainly, when the draft cannot be stored", async () => {
+        mockPrisma.triageLog.update.mockRejectedValue(new Error("db blip"));
+        await expect(send("可以再給我一次連結嗎")).resolves.toBeNull();
+
+        expect(sent()).toEqual([]);
+        expect(mockNotifyOwner).toHaveBeenCalledTimes(1);
+        // No buttons for a draft that is not there to be sent.
+        expect(mockNotifyOwner.mock.calls[0][0]).not.toHaveProperty("draft");
+      });
+    });
+
+    describe("the writer is not asked", () => {
       afterEach(() => {
-        expect(mockDraftReply).not.toHaveBeenCalled();
+        expect(mockWriteReply).not.toHaveBeenCalled();
       });
 
       it("in a dry run, where nothing may go out", async () => {
         setMode("dry_run");
-        await send("想找你合作");
+        const outcome = await send("裝好之後要怎麼確認有成功");
+        expect(outcome?.action).toBe("ESCALATED");
         expect(mockNotifyOwner).toHaveBeenCalledTimes(1);
-        expect(mockNotifyOwner.mock.calls[0][0]).not.toHaveProperty("draft");
+        expect(mockNotifyOwner.mock.calls[0][0]).not.toHaveProperty("handled");
       });
 
       it("in canned mode, which uses no model", async () => {
         setMode("canned");
-        await send("想找你合作");
+        await send("裝好之後要怎麼確認有成功");
         expect(mockNotifyOwner).toHaveBeenCalledTimes(1);
       });
 
       it("when no model is configured", async () => {
         mockIsAiConfigured.mockReturnValue(false);
-        await send("想找你合作");
+        await send("裝好之後要怎麼確認有成功");
         expect(mockNotifyOwner).toHaveBeenCalledTimes(1);
       });
 
       it("when the model has just failed on this message", async () => {
         mockAnswerFromPages.mockRejectedValue(new Error("AI 呼叫失敗（test 回 429）"));
-        const outcome = await send("想找你合作");
+        const outcome = await send("裝好之後要怎麼確認有成功");
         expect(outcome?.action).toBe("ESCALATED");
         expect(mockNotifyOwner).toHaveBeenCalledTimes(1);
-      });
-
-      it("for a picture, which nobody but the owner can look at", async () => {
-        await runTriage({ ...INPUT, messageText: "", attachmentKind: "image" });
-        expect(mockNotifyOwner).toHaveBeenCalledTimes(1);
-        expect(mockNotifyOwner.mock.calls[0][0]).not.toHaveProperty("draft");
       });
 
       it("when the sender asks for the owner in person: they get the fixed line, the owner a ring", async () => {
@@ -986,6 +1105,7 @@ describe("runTriage", () => {
         const outcome = await send("那預算大概多少");
 
         expect(outcome?.action).toBe("SKIPPED_OWNER_ACTIVE");
+        expect(sent()).toEqual([]);
         expect(mockDropPendingDrafts).toHaveBeenCalledWith(
           { accountId: "acct_row", senderId: "user_1" },
           {}
@@ -1344,7 +1464,6 @@ describe("runTriage — the conversation so far", () => {
     mockPrisma.triagePage.findFirst.mockResolvedValue(null);
     mockPrisma.automation.findFirst.mockResolvedValue(null);
     mockQueueAdd.mockResolvedValue({});
-    mockDraftReply.mockResolvedValue(null);
     mockDropPendingDrafts.mockResolvedValue(0);
     mockPrisma.dmLog.findMany.mockResolvedValue([PRIOR_LOG]);
     mockPrisma.triagePage.findMany.mockResolvedValue([
@@ -1408,7 +1527,7 @@ describe("runTriage — the conversation so far", () => {
       expect(take).toBe(6);
     });
 
-    it("looks the earlier turns up once, for the model and the draft writer both", async () => {
+    it("looks the earlier turns up once, for the step that sorts and the one that answers", async () => {
       mockPrisma.triageLog.findMany.mockResolvedValue([
         { messageText: "多少錢", action: "ESCALATED", replyText: null },
       ]);
@@ -1416,7 +1535,7 @@ describe("runTriage — the conversation so far", () => {
 
       expect(mockPrisma.triageLog.findMany).toHaveBeenCalledTimes(1);
       expect(mockAnswerFromPages.mock.calls[0][3]).toEqual([{ from: "them", text: "多少錢" }]);
-      expect(mockDraftReply.mock.calls[0][0].history).toEqual([{ from: "them", text: "多少錢" }]);
+      expect(mockWriteReply.mock.calls[0][0].history).toEqual([{ from: "them", text: "多少錢" }]);
     });
 
     it("is still asked when the earlier turns cannot be read: it just sees none", async () => {
@@ -1573,7 +1692,6 @@ describe("the conversation the owner complained about (2026-11-25)", () => {
       { key: "K14", title: "Claudex", content: "不需要另外申請 API key…", url: "https://example.com/page", keywords: [] },
     ]);
     mockQueueAdd.mockResolvedValue({});
-    mockDraftReply.mockResolvedValue(null);
     mockDropPendingDrafts.mockResolvedValue(0);
     mockState.ownerRepliedRecently.mockResolvedValue(false);
     mockState.handedOffRecently.mockResolvedValue(false);
@@ -1649,6 +1767,7 @@ describe("runTriage — the link never came", () => {
       userId: "user_1",
       payload: "followcheck:auto_1",
       strictFollow: true,
+      plainText: true,
     },
     { jobId: "triage_send_auto_1_log_1" },
   ];
@@ -1663,7 +1782,6 @@ describe("runTriage — the link never came", () => {
     mockPrisma.dmLog.findMany.mockResolvedValue([PRIOR_LOG]);
     mockPrisma.triagePage.findMany.mockResolvedValue([]);
     mockQueueAdd.mockResolvedValue({});
-    mockDraftReply.mockResolvedValue(null);
     mockDropPendingDrafts.mockResolvedValue(0);
     mockState.ownerRepliedRecently.mockResolvedValue(false);
     mockState.handedOffRecently.mockResolvedValue(false);
@@ -1692,9 +1810,10 @@ describe("runTriage — the link never came", () => {
       expect(mockAnswerFromPages).not.toHaveBeenCalled();
       // The owner hears of it all the same, without his phone ringing: his rule (11-26).
       expect(mockNotifyOwner).toHaveBeenCalledTimes(1);
-      expect(mockNotifyOwner.mock.calls[0][0].reason).toBe(
-        "對方說沒收到連結，已經幫他重傳了：有追蹤的拿到連結，沒追蹤的拿到按鈕那一則"
-      );
+      expect(mockNotifyOwner.mock.calls[0][0]).toMatchObject({
+        reason: "對方說沒收到連結，已經幫他重傳了：有追蹤的拿到連結，沒追蹤的拿到按鈕那一則",
+        handled: { kind: "did", text: "已用純文字重傳他那支的連結（還沒追蹤的話，是先請他追蹤）" },
+      });
       expect(mockNotifyOwner.mock.calls[0][1]).toEqual({ ring: false });
       expect(mockState.claimResend).toHaveBeenCalledWith("ig_1", "user_1", "auto_1");
     }
@@ -1715,17 +1834,15 @@ describe("runTriage — the link never came", () => {
 
   it("hands the second 'I never got it' of the day to the owner: the re-send did not help", async () => {
     mockState.claimResend.mockResolvedValue(false);
-    mockDraftReply.mockResolvedValue("不好意思～連結在這裡：https://example.com/page");
     const outcome = await send("還是沒收到");
 
     expect(outcome).toMatchObject({ category: "missing_link", action: "ESCALATED" });
     expect(mockQueueAdd).not.toHaveBeenCalled();
     expect(mockNotifyOwner).toHaveBeenCalledTimes(1);
     expect(logged().reason).toBe("今天已經重傳過一次，對方還是說沒收到");
-    // With a draft the owner can send as it is.
-    expect(mockNotifyOwner.mock.calls[0][0].draft).toMatchObject({
-      text: "不好意思～連結在這裡：https://example.com/page",
-    });
+    // Nothing more is tried: sending the same thing again did not help.
+    expect(mockWriteReply).not.toHaveBeenCalled();
+    expect(mockNotifyOwner.mock.calls[0][0]).not.toHaveProperty("handled");
   });
 
   it("re-sends the newest campaign that is still running", async () => {
@@ -1823,7 +1940,6 @@ describe("runTriage — the quota tutorial", () => {
     mockPrisma.triagePage.findFirst.mockResolvedValue(null);
     mockPrisma.automation.findFirst.mockResolvedValue(null);
     mockQueueAdd.mockResolvedValue({});
-    mockDraftReply.mockResolvedValue(null);
     mockDropPendingDrafts.mockResolvedValue(0);
     mockState.ownerRepliedRecently.mockResolvedValue(false);
     mockState.handedOffRecently.mockResolvedValue(false);
@@ -1850,6 +1966,8 @@ describe("runTriage — the quota tutorial", () => {
       expect(outcome).toMatchObject({ category: "quota", action: "REPLIED" });
       expect(sent()).toEqual([QUOTA_OFFER]);
       expect(mockState.markOffered).toHaveBeenCalledWith("ig_1", "user_1", "quota");
+      // The offer is the open question now, not "do you want the owner?".
+      expect(mockState.clearAskedHuman).toHaveBeenCalledWith("ig_1", "user_1");
       // The link itself is not sent yet.
       expect(mockQueueAdd).not.toHaveBeenCalled();
       expect(mockNotifyOwner).not.toHaveBeenCalled();
@@ -1937,6 +2055,8 @@ describe("runTriage — the quota tutorial", () => {
             userId: "user_1",
             payload: "followcheck:auto_quota",
             strictFollow: true,
+            plainText: true,
+            offer: "quota",
           },
           { jobId: "triage_send_auto_quota_log_1" }
         );
@@ -2049,7 +2169,6 @@ describe("claimTriage and resumeTriage — answering after a wait", () => {
     mockPrisma.dmLog.findMany.mockResolvedValue([PRIOR_LOG]);
     mockPrisma.triagePage.findMany.mockResolvedValue([]);
     mockQueueAdd.mockResolvedValue({});
-    mockDraftReply.mockResolvedValue(null);
     mockDropPendingDrafts.mockResolvedValue(0);
     mockState.ownerRepliedRecently.mockResolvedValue(false);
     mockState.handedOffRecently.mockResolvedValue(false);
@@ -2311,7 +2430,6 @@ describe("runTriage — asking whether it is an AI, and something else besides",
     mockPrisma.triageLog.findMany.mockResolvedValue([]);
     mockPrisma.dmLog.findMany.mockResolvedValue([PRIOR_LOG]);
     mockPrisma.triagePage.findMany.mockResolvedValue([]);
-    mockDraftReply.mockResolvedValue(null);
     mockDropPendingDrafts.mockResolvedValue(0);
     mockState.ownerRepliedRecently.mockResolvedValue(false);
     mockState.handedOffRecently.mockResolvedValue(false);
@@ -2367,7 +2485,6 @@ describe("runTriage — a fixed line, in words written for the message", () => {
     mockPrisma.triageLog.findMany.mockResolvedValue([]);
     mockPrisma.dmLog.findMany.mockResolvedValue([PRIOR_LOG]);
     mockPrisma.triagePage.findMany.mockResolvedValue([]);
-    mockDraftReply.mockResolvedValue(null);
     mockDropPendingDrafts.mockResolvedValue(0);
     mockState.ownerRepliedRecently.mockResolvedValue(false);
     mockState.handedOffRecently.mockResolvedValue(false);
@@ -2507,7 +2624,6 @@ describe("runTriage — 'is this an AI?' is not answered twice in a row", () => 
     mockPrisma.triageLog.findMany.mockResolvedValue([]);
     mockPrisma.dmLog.findMany.mockResolvedValue([PRIOR_LOG]);
     mockPrisma.triagePage.findMany.mockResolvedValue([]);
-    mockDraftReply.mockResolvedValue(null);
     mockDropPendingDrafts.mockResolvedValue(0);
     mockState.ownerRepliedRecently.mockResolvedValue(false);
     mockState.handedOffRecently.mockResolvedValue(false);
@@ -2583,8 +2699,20 @@ describe("runTriage — 'is this an AI?' is not answered twice in a row", () => 
   });
 });
 
-describe("runTriage — questions about tutorials are the owner's", () => {
+describe("runTriage — questions about tutorials", () => {
   const OFFER = "我有做過剪片的教學哦，要的話我把連結傳給你～";
+  const SEND_K26 = [
+    "process-postback",
+    {
+      instagramAccountId: "ig_1",
+      userId: "user_1",
+      payload: "followcheck:auto_k26",
+      strictFollow: true,
+      plainText: true,
+      offer: "K26",
+    },
+    { jobId: "triage_send_auto_k26_log_1" },
+  ];
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -2600,67 +2728,82 @@ describe("runTriage — questions about tutorials are the owner's", () => {
     mockPrisma.triagePage.findFirst.mockResolvedValue({ url: "https://example.com/k26" });
     mockPrisma.automation.findFirst.mockResolvedValue({ id: "auto_k26" });
     mockQueueAdd.mockResolvedValue({});
-    mockDraftReply.mockResolvedValue(null);
     mockDropPendingDrafts.mockResolvedValue(0);
     mockState.ownerRepliedRecently.mockResolvedValue(false);
     mockState.handedOffRecently.mockResolvedValue(false);
     mockState.wasAskedHuman.mockResolvedValue(false);
     mockState.getOffered.mockResolvedValue(null);
     mockState.clearOffered.mockResolvedValue(undefined);
+    mockState.markBotActivity.mockResolvedValue(undefined);
     mockNotifyOwner.mockResolvedValue(true);
     mockIsAiConfigured.mockReturnValue(true);
+    mockSendDirectMessage.mockResolvedValue({ recipient_id: "user_1", message_id: "m" });
     mockAnswerFromPages.mockResolvedValue({ category: "tutorial", answer: null, reason: "想學影片剪輯" });
     mockLoadTutorials.mockResolvedValue([
       { key: "K26", title: "讓 Claude 幫你剪影片：我的做法" },
       { key: "K36", title: "三個音效外掛" },
     ]);
+    mockWriteReply.mockResolvedValue(
+      wrote({ reply: OFFER, offeredKey: "K26", why: "對方想學剪片，你有做過這支" })
+    );
   });
 
-  it("sends nothing and tells the owner, saying what it is about", async () => {
+  it("offers the tutorial the owner has made on it, and tells him", async () => {
     const outcome = await send("可以教我影片剪輯嗎？");
+
+    expect(outcome).toEqual({ category: "tutorial", action: "REPLIED", replyText: OFFER });
+    expect(sent()).toEqual([OFFER]);
+    // The link itself is not sent yet.
+    expect(mockQueueAdd).not.toHaveBeenCalled();
+    expect(logged()).toMatchObject({ category: "tutorial", action: "REPLIED", pageKey: "K26" });
+    expect(mockNotifyOwner).toHaveBeenCalledTimes(1);
+    expect(mockNotifyOwner.mock.calls[0][0]).toMatchObject({
+      reason: "對方想學剪片，你有做過這支",
+      handled: { kind: "auto", text: OFFER },
+    });
+  });
+
+  it("opens the offer, so the person's yes gets that tutorial and is not read as wanting the owner", async () => {
+    await send("可以教我影片剪輯嗎？");
+    expect(mockState.markOffered).toHaveBeenCalledWith("ig_1", "user_1", "K26");
+    expect(mockState.clearAskedHuman).toHaveBeenCalledWith("ig_1", "user_1");
+  });
+
+  it("tells the writer what the message is about, and gives it the tutorials the person does not hold", async () => {
+    await send("可以教我影片剪輯嗎？");
+    expect(mockWriteReply.mock.calls[0][0]).toMatchObject({
+      reason: "問教學的事：想學影片剪輯",
+      tutorials: [{ key: "K26", title: "讓 Claude 幫你剪影片：我的做法" }],
+    });
+  });
+
+  it("opens no offer for a reply that offers none", async () => {
+    mockWriteReply.mockResolvedValue(wrote({ reply: "你是想做出什麼樣的東西呢？", why: "還沒有這個主題的教學" }));
+    const outcome = await send("可以出一集教 Gemini 嗎？");
+
+    expect(outcome?.action).toBe("REPLIED");
+    expect(logged()).toMatchObject({ pageKey: null });
+    expect(mockState.markOffered).not.toHaveBeenCalled();
+    // He hears of every question about tutorials, offer or not.
+    expect(mockNotifyOwner).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens no offer when the reply did not go out", async () => {
+    mockSendDirectMessage.mockRejectedValue(new Error("Meta said no"));
+    await send("可以教我影片剪輯嗎？");
+    expect(mockState.markOffered).not.toHaveBeenCalled();
+  });
+
+  it("is still the owner's when the writer says so: nothing is sent", async () => {
+    mockWriteReply.mockResolvedValue(wrote({ owner: true, why: "對方想跟你一對一學，是教學服務" }));
+    const outcome = await send("可以一對一教我嗎");
 
     expect(outcome).toMatchObject({ category: "tutorial", action: "ESCALATED" });
     expect(sent()).toEqual([]);
-    expect(mockQueueAdd).not.toHaveBeenCalled();
-    expect(mockNotifyOwner).toHaveBeenCalledTimes(1);
-    expect(mockNotifyOwner.mock.calls[0][0].reason).toBe("問教學的事：想學影片剪輯");
+    expect(mockNotifyOwner.mock.calls[0][0].reason).toBe("對方想跟你一對一學，是教學服務");
   });
 
-  it("gives the draft writer the owner's tutorials, without the one the person already holds", async () => {
-    await send("可以教我影片剪輯嗎？");
-    expect(mockDraftReply.mock.calls[0][0].tutorials).toEqual([
-      { key: "K26", title: "讓 Claude 幫你剪影片：我的做法" },
-    ]);
-  });
-
-  it("keeps which tutorial the draft offers with the draft", async () => {
-    mockDraftReply.mockResolvedValue(OFFER);
-    draftOffer.key = "K26";
-    await send("可以教我影片剪輯嗎？");
-
-    expect(logged()).toMatchObject({
-      category: "tutorial",
-      action: "ESCALATED",
-      replyText: OFFER,
-      pageKey: "K26",
-    });
-    expect(mockNotifyOwner.mock.calls[0][0].draft).toMatchObject({ logId: "log_1", text: OFFER });
-  });
-
-  it("keeps no tutorial with a draft that offers none", async () => {
-    mockDraftReply.mockResolvedValue("這個我還沒做過耶～你是想做出什麼樣的東西呢？");
-    await send("可以出一集教 Gemini 嗎？");
-    expect(logged()).toMatchObject({ action: "ESCALATED", pageKey: null });
-  });
-
-  it("still tells the owner when there is no list to read", async () => {
-    mockLoadTutorials.mockResolvedValue([]);
-    const outcome = await send("可以教我影片剪輯嗎？");
-    expect(outcome?.action).toBe("ESCALATED");
-    expect(mockNotifyOwner).toHaveBeenCalledTimes(1);
-  });
-
-  describe("after the owner sent a draft that offers a tutorial", () => {
+  describe("after a tutorial was offered", () => {
     beforeEach(() => {
       mockState.getOffered.mockResolvedValue("K26");
     });
@@ -2670,27 +2813,29 @@ describe("runTriage — questions about tutorials are the owner's", () => {
 
       expect(outcome).toEqual({ category: "tutorial", action: "REPLIED", replyText: "〔傳教學〕" });
       expect(mockPrisma.triagePage.findFirst.mock.calls[0][0].where).toMatchObject({ key: "K26" });
-      expect(mockQueueAdd).toHaveBeenCalledWith(
-        "process-postback",
-        {
-          instagramAccountId: "ig_1",
-          userId: "user_1",
-          payload: "followcheck:auto_k26",
-          strictFollow: true,
-        },
-        { jobId: "triage_send_auto_k26_log_1" }
-      );
+      // As plain text, and with the offer named: someone who has to follow
+      // first is offered it again by the worker.
+      expect(mockQueueAdd).toHaveBeenCalledWith(...SEND_K26);
       expect(logged()).toMatchObject({ pageKey: "K26" });
       expect(mockState.clearOffered).toHaveBeenCalledWith("ig_1", "user_1");
       expect(mockAnswerFromPages).not.toHaveBeenCalled();
+      expect(mockWriteReply).not.toHaveBeenCalled();
+    });
+
+    // Asked to follow first, they follow and say so: that is their yes.
+    it("sends it when the person types that they followed", async () => {
+      const outcome = await send("已追蹤");
+      expect(outcome).toEqual({ category: "tutorial", action: "REPLIED", replyText: "〔傳教學〕" });
+      expect(mockQueueAdd).toHaveBeenCalledWith(...SEND_K26);
     });
 
     it("tells the owner it was sent: he asked to hear of everything about tutorials", async () => {
       await send("要");
       expect(mockNotifyOwner).toHaveBeenCalledTimes(1);
-      expect(mockNotifyOwner.mock.calls[0][0].reason).toBe(
-        "你問過要不要這支教學，對方說要，已經傳給他了"
-      );
+      expect(mockNotifyOwner.mock.calls[0][0]).toMatchObject({
+        reason: "你問過要不要這支教學，對方說要，已經傳給他了",
+        handled: { kind: "did", text: "已把那支教學傳給他（還沒追蹤的話，是先請他追蹤）" },
+      });
     });
 
     it("hands it to the owner when no running campaign delivers that tutorial any more", async () => {
@@ -2700,8 +2845,9 @@ describe("runTriage — questions about tutorials are the owner's", () => {
       expect(mockQueueAdd).not.toHaveBeenCalled();
     });
 
-    it("closes the offer on a no, and sends nothing", async () => {
+    it("closes the offer on a no, and sends no tutorial", async () => {
       mockAnswerFromPages.mockResolvedValue({ category: "other", answer: null, reason: "x" });
+      mockWriteReply.mockResolvedValue(null);
       await send("不用了");
       expect(mockState.clearOffered).toHaveBeenCalledWith("ig_1", "user_1");
       expect(mockQueueAdd).not.toHaveBeenCalled();
@@ -2709,8 +2855,225 @@ describe("runTriage — questions about tutorials are the owner's", () => {
 
     it("does not take 'not now' for a yes", async () => {
       mockAnswerFromPages.mockResolvedValue({ category: "other", answer: null, reason: "x" });
+      mockWriteReply.mockResolvedValue(null);
       await send("先不要給我");
       expect(mockQueueAdd).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe("runTriage — a picture the model can look at", () => {
+  const URL = "https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=1";
+  const IMAGE = { mediaType: "image/jpeg", data: "aGVsbG8=" };
+  const picture = {
+    ...INPUT,
+    messageText: "",
+    attachmentKind: "image" as const,
+    attachmentUrls: [URL],
+  };
+  const ANSWER = "這是 Node 還沒裝好哦，先到頁面第一步把它裝起來就可以了～";
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setMode("full");
+    alreadySent();
+    mockPrisma.triageLog.create.mockResolvedValue({ id: "log_1", createdAt: CLAIMED_AT });
+    mockPrisma.triageLog.update.mockResolvedValue({});
+    mockPrisma.triageLog.updateMany.mockResolvedValue({ count: 0 });
+    mockPrisma.triageLog.findMany.mockResolvedValue([]);
+    mockPrisma.triageLog.findUnique.mockResolvedValue(null);
+    mockPrisma.dmLog.findMany.mockResolvedValue([PRIOR_LOG]);
+    mockPrisma.triagePage.findMany.mockResolvedValue([]);
+    mockQueueAdd.mockResolvedValue({});
+    mockDropPendingDrafts.mockResolvedValue(0);
+    mockState.ownerRepliedRecently.mockResolvedValue(false);
+    mockState.handedOffRecently.mockResolvedValue(false);
+    mockState.wasAskedHuman.mockResolvedValue(false);
+    mockState.getOffered.mockResolvedValue(null);
+    mockState.claimResend.mockResolvedValue(true);
+    mockState.markBotActivity.mockResolvedValue(undefined);
+    mockNotifyOwner.mockResolvedValue(true);
+    mockIsAiConfigured.mockReturnValue(true);
+    mockSendDirectMessage.mockResolvedValue({ recipient_id: "user_1", message_id: "m" });
+    mockAnswerFromPages.mockResolvedValue({ category: "other", answer: null, reason: "x" });
+    mockFetchImages.mockResolvedValue([IMAGE]);
+    mockWriteReply.mockResolvedValue(
+      wrote({ reply: ANSWER, seen: "終端機顯示 node: command not found", why: "截圖是 Node 沒裝，請他先裝" })
+    );
+  });
+
+  it("keeps where the picture is, for the turn that will look at it", async () => {
+    await runTriage(picture);
+    expect(mockState.saveAttachmentUrls).toHaveBeenCalledWith("log_1", [URL]);
+  });
+
+  it("fetches it, shows it to the writer, and sends what the writer answers", async () => {
+    const outcome = await runTriage(picture);
+
+    expect(mockFetchImages).toHaveBeenCalledWith([URL]);
+    expect(mockWriteReply.mock.calls[0][0]).toMatchObject({
+      message: "［圖片］",
+      reason: "對方傳了圖片",
+      images: [IMAGE],
+    });
+    expect(outcome).toEqual({ category: "attachment", action: "REPLIED", replyText: ANSWER });
+    expect(sent()).toEqual([ANSWER]);
+    // No phrase rule and no sorting step: a picture is not words.
+    expect(mockAnswerFromPages).not.toHaveBeenCalled();
+  });
+
+  it("tells the owner what the picture showed and what was answered", async () => {
+    await runTriage(picture);
+    expect(mockNotifyOwner).toHaveBeenCalledTimes(1);
+    expect(mockNotifyOwner.mock.calls[0][0]).toMatchObject({
+      messageText: "［圖片］",
+      reason: "截圖是 Node 沒裝，請他先裝",
+      seen: "終端機顯示 node: command not found",
+      handled: { kind: "auto", text: ANSWER },
+    });
+  });
+
+  // The conversation of 2026-11-29: "电脑开不到吗", then a screenshot of the
+  // button message that Instagram on a computer does not show.
+  it("sends the link again, as text, when the picture shows the link cannot be opened", async () => {
+    mockWriteReply.mockResolvedValue(
+      wrote({ resend: true, seen: "電腦版 IG，那則訊息顯示 No longer available", why: "電腦版看不到按鈕" })
+    );
+    const outcome = await runTriage(picture);
+
+    expect(outcome).toEqual({ category: "missing_link", action: "REPLIED", replyText: "〔重傳連結〕" });
+    expect(sent()).toEqual([]);
+    expect(mockQueueAdd.mock.calls[0][1]).toMatchObject({
+      payload: "followcheck:auto_1",
+      strictFollow: true,
+      plainText: true,
+    });
+    expect(mockNotifyOwner.mock.calls[0][0]).toMatchObject({
+      seen: "電腦版 IG，那則訊息顯示 No longer available",
+      handled: { kind: "did", text: "已用純文字重傳他那支的連結（還沒追蹤的話，是先請他追蹤）" },
+    });
+  });
+
+  it("leaves a picture that is the owner's to him, with what it showed", async () => {
+    mockWriteReply.mockResolvedValue(wrote({ owner: true, seen: "一張合作提案的截圖", why: "對方傳來合作提案" }));
+    const outcome = await runTriage(picture);
+
+    expect(outcome).toMatchObject({ category: "attachment", action: "ESCALATED" });
+    expect(sent()).toEqual([]);
+    expect(mockNotifyOwner.mock.calls[0][0]).toMatchObject({
+      reason: "對方傳來合作提案",
+      seen: "一張合作提案的截圖",
+    });
+    expect(mockNotifyOwner.mock.calls[0][0]).not.toHaveProperty("handled");
+  });
+
+  describe("is not looked at", () => {
+    afterEach(() => {
+      expect(mockWriteReply).not.toHaveBeenCalled();
+      expect(sent()).toEqual([]);
+    });
+
+    it("when it cannot be fetched: the owner is told there is a picture", async () => {
+      mockFetchImages.mockResolvedValue([]);
+      const outcome = await runTriage(picture);
+      expect(outcome).toMatchObject({ category: "attachment", action: "ESCALATED" });
+      expect(logged().reason).toBe("對方傳了圖片或檔案，AI 看不到內容");
+      expect(mockNotifyOwner).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["video", "audio", "file"] as const)("when it is a %s, which the model cannot open", async (kind) => {
+      const outcome = await runTriage({ ...INPUT, messageText: "", attachmentKind: kind });
+      expect(outcome).toMatchObject({ category: "attachment", action: "ESCALATED" });
+      expect(mockFetchImages).not.toHaveBeenCalled();
+      expect(mockNotifyOwner).toHaveBeenCalledTimes(1);
+    });
+
+    it("in a dry run, where nothing may go out", async () => {
+      setMode("dry_run");
+      await runTriage(picture);
+      expect(mockFetchImages).not.toHaveBeenCalled();
+      expect(mockNotifyOwner).toHaveBeenCalledTimes(1);
+    });
+
+    it("when no model is set up", async () => {
+      mockIsAiConfigured.mockReturnValue(false);
+      await runTriage(picture);
+      expect(mockFetchImages).not.toHaveBeenCalled();
+    });
+
+    it("while the owner is in the conversation himself", async () => {
+      mockState.ownerRepliedRecently.mockResolvedValue(true);
+      const outcome = await runTriage(picture);
+      expect(outcome?.action).toBe("SKIPPED_OWNER_ACTIVE");
+      expect(mockFetchImages).not.toHaveBeenCalled();
+      expect(mockNotifyOwner).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("still handles the message when the picture's address cannot be kept", async () => {
+    mockState.saveAttachmentUrls.mockRejectedValue(new Error("redis down"));
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const outcome = await runTriage(picture);
+    errorSpy.mockRestore();
+    expect(outcome?.action).toBe("REPLIED");
+  });
+
+  describe("sent with a line of text, and answered after the wait", () => {
+    const at = (seconds: number) => new Date(CLAIMED_AT.getTime() + seconds * 1000);
+    const TEXT_ROW = { id: "log_1", messageText: "他顯示這個頁面", createdAt: at(0) };
+    const PICTURE_ROW = { id: "log_2", messageText: "［圖片］", createdAt: at(2) };
+
+    beforeEach(() => {
+      mockPrisma.triageLog.findUnique.mockResolvedValue({
+        ...PICTURE_ROW,
+        action: "PENDING",
+        senderId: "user_1",
+        instagramAccountId: "acct_row",
+        instagramAccount: { instagramId: "ig_1" },
+      });
+      // The first read is the messages still waiting; the second, the earlier turns.
+      mockPrisma.triageLog.findMany.mockResolvedValueOnce([TEXT_ROW, PICTURE_ROW]).mockResolvedValue([]);
+      mockState.getAttachmentUrls.mockImplementation(async (logId: string) =>
+        logId === "log_2" ? [URL] : []
+      );
+    });
+
+    it("is one question: the words and the picture go to the writer together", async () => {
+      const outcome = await resumeTriage("log_2");
+
+      expect(mockState.getAttachmentUrls).toHaveBeenCalledWith("log_2");
+      expect(mockFetchImages).toHaveBeenCalledWith([URL]);
+      expect(mockWriteReply.mock.calls[0][0]).toMatchObject({
+        message: "他顯示這個頁面\n［圖片］",
+        images: [IMAGE],
+      });
+      expect(outcome).toMatchObject({ category: "attachment", action: "REPLIED" });
+      expect(sent()).toEqual([ANSWER]);
+    });
+
+    it("is answered once: the text is marked as answered together with the picture", async () => {
+      await resumeTriage("log_2");
+      expect(mockPrisma.triageLog.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: { in: ["log_1"] }, action: "PENDING" },
+          data: expect.objectContaining({ action: "MERGED" }),
+        })
+      );
+      expect(mockSendDirectMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it("shows the owner both parts", async () => {
+      await resumeTriage("log_2");
+      expect(mockNotifyOwner.mock.calls[0][0].messageText).toBe("他顯示這個頁面 ／ ［圖片］");
+    });
+
+    it("is the owner's when the picture's address has aged out", async () => {
+      mockState.getAttachmentUrls.mockResolvedValue([]);
+      mockFetchImages.mockResolvedValue([]);
+      const outcome = await resumeTriage("log_2");
+
+      expect(outcome).toMatchObject({ category: "attachment", action: "ESCALATED" });
+      expect(mockWriteReply).not.toHaveBeenCalled();
     });
   });
 });

@@ -236,15 +236,15 @@ describe("notifyOwner", () => {
       expect(lastText().split("\n")).toHaveLength(3);
     });
 
-    it("shows only the latest ten messages of someone who writes a lot", async () => {
-      for (let i = 1; i <= 14; i++) {
+    it("shows only the latest twelve lines of someone who writes a lot", async () => {
+      for (let i = 1; i <= 16; i++) {
         await notifyOwner(notice(`第${i}則`));
         vi.advanceTimersByTime(MINUTE);
       }
       const lines = lastText().split("\n");
-      expect(lines).toHaveLength(12);
+      expect(lines).toHaveLength(14);
       expect(lines[1]).toContain("「第5則」");
-      expect(lines[10]).toContain("「第14則」");
+      expect(lines[12]).toContain("「第16則」");
     });
 
     it("sends the stack afresh if the owner deleted the notice by hand", async () => {
@@ -607,5 +607,151 @@ describe("notifyOwner", () => {
       expect(await notifyOwner(notice("要"), { ring: true })).toBe(true);
       expect(fetchMock).toHaveBeenCalledTimes(2);
     });
+  });
+});
+
+describe("a notice that tells what was done", () => {
+  const fetchMock = vi.fn();
+  const bodies = (): (Record<string, unknown> & { method: string })[] =>
+    fetchMock.mock.calls.map(([url, init]) => ({
+      ...(JSON.parse(init.body) as Record<string, unknown>),
+      method: String(url).split("/").pop() as string,
+    }));
+  const texts = () => bodies().filter((b) => b.method !== "deleteMessage").map((b) => b.text as string);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    fakeRedis.store.clear();
+    let nextId = 100;
+    fetchMock.mockImplementation(async (url: string) => ({
+      ok: true,
+      status: 200,
+      json: async () =>
+        String(url).endsWith("/sendMessage")
+          ? { ok: true, result: { message_id: nextId++ } }
+          : { ok: true, result: true },
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubEnv("TRIAGE_TELEGRAM_BOT_TOKEN", TOKEN);
+    vi.stubEnv("TRIAGE_TELEGRAM_CHAT_ID", "987");
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-21T07:53:00Z"));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  const answered = (messageText: string, reply: string) => ({
+    ...notice(messageText),
+    handled: { kind: "auto" as const, text: reply },
+  });
+
+  it("shows the person's message with the model's reply under it, and asks nothing", async () => {
+    await notifyOwner(answered("裝好之後要怎麼確認", "在終端機打 claude --version 就知道了哦～"));
+
+    expect(texts()[0]).toBe(
+      [
+        "IG 私訊 AI 已處理：fan",
+        "15:53「裝好之後要怎麼確認」",
+        "15:53 🤖 AI 已回「在終端機打 claude --version 就知道了哦～」",
+        "https://www.instagram.com/fan/",
+      ].join("\n")
+    );
+    expect(bodies()[0]).not.toHaveProperty("reply_markup");
+  });
+
+  it("says what was done when it was done without words", async () => {
+    await notifyOwner({
+      ...notice("沒收到"),
+      handled: { kind: "did", text: "已用純文字重傳他那支的連結" },
+    });
+    expect(texts()[0]).toContain("IG 私訊 AI 已處理：fan");
+    expect(texts()[0]).toContain("15:53 🤖 已用純文字重傳他那支的連結");
+  });
+
+  it("says what a picture showed, between the picture and what was answered", async () => {
+    await notifyOwner({
+      ...answered("［圖片］", "這是電腦版看不到按鈕，我用文字再傳一次哦～"),
+      seen: "電腦版 IG，那則訊息顯示 No longer available",
+    });
+    const lines = texts()[0].split("\n");
+    expect(lines[1]).toBe("15:53「［圖片］」");
+    expect(lines[2]).toBe("15:53 🖼 圖片內容：電腦版 IG，那則訊息顯示 No longer available");
+    expect(lines[3]).toContain("🤖 AI 已回");
+  });
+
+  it("still asks when what the picture showed is all there is", async () => {
+    await notifyOwner({ ...notice("［圖片］"), seen: "一張合約的照片" });
+    expect(texts()[0]).toContain("IG 私訊需要你回：fan");
+    expect(texts()[0]).toContain("🖼 圖片內容：一張合約的照片");
+  });
+
+  // The phone rings for what needs the owner, not for what was taken care of.
+  it("arrives without a sound", async () => {
+    await notifyOwner(answered("裝好之後要怎麼確認", "打 claude --version 哦～"));
+    expect(bodies()[0]).toMatchObject({ method: "sendMessage", disable_notification: true });
+  });
+
+  it("rings as usual for a message that needs the owner", async () => {
+    await notifyOwner(notice("想找你合作"));
+    expect(bodies()[0]).not.toHaveProperty("disable_notification");
+  });
+
+  it("does not count as the phone having rung: the next message that needs him still rings", async () => {
+    await notifyOwner(answered("裝好之後要怎麼確認", "打 claude --version 哦～"));
+    vi.advanceTimersByTime(MINUTE);
+    await notifyOwner(notice("另外想找你合作"));
+
+    const sends = bodies().filter((b) => b.method === "sendMessage");
+    expect(sends).toHaveLength(2);
+    expect(sends[1]).not.toHaveProperty("disable_notification");
+    expect(sends[1].text).toContain("IG 私訊需要你回：fan");
+    // One person, one message: the quiet copy is removed.
+    expect(bodies().some((b) => b.method === "deleteMessage")).toBe(true);
+  });
+
+  it("is added quietly to a notice the phone rang for a moment ago", async () => {
+    await notifyOwner(notice("想找你合作"));
+    vi.advanceTimersByTime(MINUTE);
+    await notifyOwner(answered("另外怎麼確認安裝", "打 claude --version 哦～"));
+
+    expect(bodies().map((b) => b.method)).toEqual(["sendMessage", "editMessageText"]);
+    expect(texts()[1]).toContain("15:53「想找你合作」");
+    expect(texts()[1]).toContain("15:54 🤖 AI 已回「打 claude --version 哦～」");
+  });
+
+  it("goes on asking while a draft waits, whatever was answered after it", async () => {
+    await notifyOwner({
+      ...notice("可以再給我連結嗎"),
+      draft: { logId: "clogaaaaaaaaaaaaaaaaaaaa1", text: "連結在這裡哦～", at: Date.now() },
+    });
+    vi.advanceTimersByTime(MINUTE);
+    await notifyOwner(answered("謝謝，另外怎麼確認安裝", "打 claude --version 哦～"));
+
+    expect(texts()[1]).toContain("IG 私訊需要你回：fan");
+    expect(texts()[1]).toContain("草稿：連結在這裡哦～");
+    expect(bodies()[1]).toHaveProperty("reply_markup");
+  });
+
+  it("makes the phone ring all the same when it is asked to", async () => {
+    await notifyOwner(answered("我要找本人", "好的，已經幫你轉給本人了～"), { ring: true });
+    expect(bodies()[0]).not.toHaveProperty("disable_notification");
+  });
+});
+
+describe("formatNotice, with replies in it", () => {
+  const at = new Date("2026-11-21T07:53:00Z").getTime();
+  const who = { senderName: "fan", senderId: "user_1" };
+
+  it("heads the notice by its last line", () => {
+    const head = (lines: Parameters<typeof formatNotice>[1]) => formatNotice(who, lines).split("\n")[0];
+    expect(head([{ at, text: "問題" }])).toBe("IG 私訊需要你回：fan");
+    expect(head([{ at, text: "問題" }, { at, text: "答案", kind: "auto" }])).toBe("IG 私訊 AI 已處理：fan");
+    expect(head([{ at, text: "沒收到" }, { at, text: "已重傳", kind: "did" }])).toBe("IG 私訊 AI 已處理：fan");
+    expect(head([{ at, text: "問題" }, { at, text: "我回的", kind: "out" }])).toBe("IG 私訊已回：fan");
+    expect(head([{ at, text: "答案", kind: "auto" }, { at, text: "又問了" }])).toBe("IG 私訊需要你回：fan");
   });
 });

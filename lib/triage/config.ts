@@ -42,6 +42,11 @@ export const CANNED_REPLIES = {
     "你可以先想一下你現在目前遇到最麻煩可是又最繁雜的手頭工作，比如說 email reply 或者是回訊息，或者寫報表，其實這些都是可以用 Claude 自動化的",
   // "Can I do this on my phone?" Every tutorial is done on a computer.
   use_computer: "這個要用電腦才能做哦，手機目前沒辦法～",
+  // Said, as plain text, to someone who asks for their link again and does
+  // not follow yet. Plain text because Instagram on a computer does not
+  // show the buttons the campaign's own follow prompt relies on. Typing the
+  // word back is what a tap on that button was.
+  follow_first: "麻煩你先追蹤我～追蹤好了打「已追蹤」給我，我就把連結傳給你",
 } as const;
 
 // When someone asks whether an AI is replying: always say yes, and ask whether
@@ -141,11 +146,17 @@ export const NOTIFY_COOLDOWN_SECONDS = 30 * 60;
 /** One person's messages are stacked into one notice for this long. */
 export const NOTICE_THREAD_SECONDS = 24 * 60 * 60;
 
-/** How many of a person's latest messages one notice shows. */
-export const NOTICE_MAX_LINES = 10;
+/** How many of a person's latest lines one notice shows: their messages and what was answered. */
+export const NOTICE_MAX_LINES = 12;
 
-/** A draft reply offered to the owner is at most this long: a few sentences. */
-export const DRAFT_CHAR_LIMIT = 400;
+/** A reply written by the model is at most this long: a few sentences. */
+export const REPLY_CHAR_LIMIT = 400;
+
+/** How long the address of a picture is kept for the turn that will look at it. */
+export const ATTACHMENT_URL_SECONDS = 30 * 60;
+
+/** At most this many pictures of one turn are looked at. */
+export const ATTACHMENT_MAX_IMAGES = 3;
 
 /**
  * Instagram accepts a reply for 24 hours after the person's message. A draft

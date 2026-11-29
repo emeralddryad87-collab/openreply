@@ -1,6 +1,8 @@
 import { getRedisConnection } from "@/lib/queue/client";
 import {
   ASKED_HUMAN_SECONDS,
+  ATTACHMENT_MAX_IMAGES,
+  ATTACHMENT_URL_SECONDS,
   BOT_ACTIVITY_SECONDS,
   EDIT_PROMPT_SECONDS,
   HANDOFF_QUIET_SECONDS,
@@ -166,6 +168,49 @@ export async function claimResend(
 }
 
 /**
+ * Give the re-send back: what went out was the request to follow first, not
+ * the link, so the person's next "I followed" must still be able to get it.
+ */
+export async function releaseResend(
+  accountId: string,
+  userId: string,
+  automationId: string
+): Promise<void> {
+  await getRedisConnection().del(resendKey(accountId, userId, automationId));
+}
+
+const attachmentKey = (logId: string) => `triage:attachment:${logId}`;
+
+/**
+ * Where the pictures of a claimed message can be fetched, kept until its turn
+ * comes. The addresses are signed and short-lived, and are kept here, for
+ * minutes, rather than in the database.
+ */
+export async function saveAttachmentUrls(logId: string, urls: string[]): Promise<void> {
+  if (urls.length === 0) return;
+  await getRedisConnection().set(
+    attachmentKey(logId),
+    JSON.stringify(urls.slice(0, ATTACHMENT_MAX_IMAGES)),
+    "EX",
+    ATTACHMENT_URL_SECONDS
+  );
+}
+
+/** The addresses kept for a message; none when there were none or they have aged out. */
+export async function getAttachmentUrls(logId: string): Promise<string[]> {
+  const raw = await getRedisConnection().get(attachmentKey(logId));
+  if (!raw) return [];
+  try {
+    const urls: unknown = JSON.parse(raw);
+    return Array.isArray(urls)
+      ? urls.filter((url): url is string => typeof url === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
  * The sender asked for the owner in person and the owner was told. Until the
  * mark expires nothing automatic is sent to them: the conversation is the
  * owner's now.
@@ -192,9 +237,11 @@ export interface NoticeLine {
   text: string;
   /**
    * Unset for a message from the sender. "out" is a reply the owner sent from
-   * the notice; "failed" is one Instagram did not accept.
+   * the notice; "failed" is one Instagram did not accept. "auto" is a reply
+   * the model wrote and sent by itself, "did" is something done without
+   * words (a link sent again), and "saw" is what a picture showed.
    */
-  kind?: "out" | "failed";
+  kind?: "out" | "failed" | "auto" | "did" | "saw";
 }
 
 /** A reply written for the owner to approve: which log row holds it, and its text. */

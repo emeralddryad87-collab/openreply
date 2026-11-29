@@ -31,10 +31,21 @@ import {
  *   - After that, the stacked message is sent afresh and the old copy removed:
  *     the phone rings once, and the message is at the bottom of the chat again.
  *
+ * Most notices only tell: the model answered, or a link was sent again, and
+ * the notice shows the person's message with what was said or done under it.
+ * Those arrive without a sound. The phone rings for what needs the owner.
+ *
  * A notice may carry a draft reply. It is shown under the person's messages
  * with buttons to send it, replace it or drop it; what the owner then sends is
  * added to the same notice (see owner-actions.ts for what the buttons do).
  */
+
+/** What was answered or done already, shown under the person's message. */
+export interface Handled {
+  /** "auto": a reply the model wrote and sent. "did": something done without words. */
+  kind: "auto" | "did";
+  text: string;
+}
 
 export interface EscalationNotice {
   instagramAccountId: string;
@@ -48,6 +59,10 @@ export interface EscalationNotice {
    * conversation over by hand, so an older draft no longer fits).
    */
   draft?: NoticeDraft | null;
+  /** What was answered or done already. With it the notice tells, and asks nothing. */
+  handled?: Handled;
+  /** What the picture the person sent shows, in a sentence. */
+  seen?: string;
 }
 
 const IG_USERNAME = /^[A-Za-z0-9._]{1,30}$/;
@@ -78,6 +93,9 @@ export function noticeName(sender: { senderName?: string | null; senderId: strin
 function renderLine(line: NoticeLine): string {
   const text = line.text.replace(/\s*\n\s*/g, " ").slice(0, LINE_CHAR_LIMIT);
   if (line.kind === "out") return `${clock(line.at)} ✅ 已回「${text}」`;
+  if (line.kind === "auto") return `${clock(line.at)} 🤖 AI 已回「${text}」`;
+  if (line.kind === "did") return `${clock(line.at)} 🤖 ${text}`;
+  if (line.kind === "saw") return `${clock(line.at)} 🖼 圖片內容：${text}`;
   if (line.kind === "failed") return `${clock(line.at)} ⚠️ 沒送出去「${text}」`;
   return `${clock(line.at)}「${text}」`;
 }
@@ -98,9 +116,18 @@ export function formatNotice(
 ): string {
   const username =
     sender.senderName && IG_USERNAME.test(sender.senderName) ? sender.senderName : null;
-  // Once the owner's reply is the last thing in it, the notice no longer asks.
-  const answered = lines.at(-1)?.kind === "out";
-  const head = `${answered ? "IG 私訊已回" : "IG 私訊需要你回"}：${noticeName(sender)}`;
+  // A notice asks while a draft is waiting, or while the person's message is
+  // the last thing in it. Once a reply is — the owner's, or the model's — it
+  // only tells.
+  const lastKind = lines.at(-1)?.kind;
+  const state = draft
+    ? "IG 私訊需要你回"
+    : lastKind === "out"
+      ? "IG 私訊已回"
+      : lastKind === "auto" || lastKind === "did"
+        ? "IG 私訊 AI 已處理"
+        : "IG 私訊需要你回";
+  const head = `${state}：${noticeName(sender)}`;
   const tail = username ? `https://www.instagram.com/${username}/` : "";
 
   const render = (shown: NoticeLine[]) =>
@@ -139,6 +166,15 @@ export type TelegramMethod =
   | "editMessageReplyMarkup"
   | "deleteMessage"
   | "answerCallbackQuery";
+
+/** The lines one message adds to a notice: the message, what a picture showed, what was done. */
+function linesFor(notice: EscalationNotice, at: number): NoticeLine[] {
+  return [
+    { at, text: notice.messageText },
+    ...(notice.seen ? [{ at, text: notice.seen, kind: "saw" as const }] : []),
+    ...(notice.handled ? [{ at, text: notice.handled.text, kind: notice.handled.kind }] : []),
+  ];
+}
 
 /**
  * Which draft the notice shows after this message is added. No word about a
@@ -187,9 +223,10 @@ async function notifyTelegram(
 ): Promise<boolean> {
   const now = Date.now();
   const thread = await getNoticeThread(notice.instagramAccountId, notice.senderId);
-  const lines = [...(thread?.lines ?? []), { at: now, text: notice.messageText }].slice(
-    -NOTICE_MAX_LINES
-  );
+  const lines = [...(thread?.lines ?? []), ...linesFor(notice, now)].slice(-NOTICE_MAX_LINES);
+  // A notice that only tells arrives without a sound, and does not count as
+  // the phone having rung: the next one that needs the owner still rings.
+  const quiet = Boolean(notice.handled) && !ring;
   let draft = draftToShow(notice.draft, thread?.draft ?? null);
   const text = formatNotice(notice, lines, draft);
   // Without a draft the request is exactly what it was before drafts existed.
@@ -223,6 +260,7 @@ async function notifyTelegram(
     chat_id: chatId,
     text,
     disable_web_page_preview: true,
+    ...(quiet ? { disable_notification: true } : {}),
     ...buttons,
   });
   if (!sent && draft) {
@@ -251,7 +289,7 @@ async function notifyTelegram(
     await saveNoticeThread(notice.instagramAccountId, notice.senderId, {
       messageId,
       startedAt: thread?.startedAt ?? now,
-      pingedAt: now,
+      pingedAt: quiet ? thread?.pingedAt ?? 0 : now,
       lines,
       senderName: notice.senderName,
       draft,
@@ -303,7 +341,7 @@ async function sendWebhook(
   // nothing could be done with it there.
   const { draft: _draft, ...posted } = notice;
   void _draft;
-  const text = formatNotice(notice, [{ at: Date.now(), text: notice.messageText }]);
+  const text = formatNotice(notice, linesFor(notice, Date.now()));
   const response = await fetch(url, {
     method: "POST",
     headers: {

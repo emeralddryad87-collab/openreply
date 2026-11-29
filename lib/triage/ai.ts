@@ -1,3 +1,4 @@
+import type { FetchedImage } from "@/lib/triage/attachments";
 import { askClaude } from "@/lib/triage/claude";
 import { getAiConfig } from "@/lib/triage/config";
 import { askGroq } from "@/lib/triage/groq";
@@ -14,7 +15,7 @@ import { cleanReply } from "@/lib/triage/reply-text";
  *   missing_link          "I never got the link": the link is sent again
  *   quota                 their Claude quota keeps running out: an offer
  *   tutorial              wants to learn a topic, or asks for a tutorial on
- *                         one: always the owner's, who asked to hear of each
+ *                         one: answered by reply.ts, and the owner hears of each
  *   no_question / thanks  the sender is only signing off
  *   stuck                 cannot follow it, with no word about which part
  *   where_to_start        new to AI tools and asking where to begin
@@ -22,7 +23,8 @@ import { cleanReply } from "@/lib/triage/reply-text";
  *   asks_if_ai            the sender asks whether an AI is replying
  *   wants_human           the sender asks for the owner in person
  *   auto_reply            the other account's own away message or bot menu
- *   other                 everything else goes to the account owner
+ *   other                 everything else: reply.ts answers what it can, and
+ *                         leaves the owner what is his
  *
  * For every kind except page_question the model only picks the kind. What is
  * sent, if anything, is the caller's: a fixed action, or a line whose meaning
@@ -89,6 +91,7 @@ const REASON = {
   declined: "AI 判斷這則要你回",
   fixedKind: "AI 判斷的類別",
   notConfigured: "AI 還沒設定",
+  cannotSee: "現在用的 AI 看不了圖片",
   noPage: "找不到這個人領過的頁面內容",
   foreignLink: "AI 的回答帶了頁面上沒有的連結，沒有發出去",
 } as const;
@@ -105,9 +108,9 @@ const SYSTEM_PROMPT = `你在幫一位 Instagram 創作者處理私訊。他教�
 把【對方的訊息】分成下面其中一類：
 
 "page_question"：對方問了一個問題，而且答案可以從【頁面內容】、【回覆指南】的常見問題或【前面的對話】得出來。用推理的沒關係，例如頁面有 Mac 的指令，就代表 Mac 可以用。只有這一類要在 answer 寫回覆。
-"missing_link"：對方說沒收到連結、找不到連結或按鈕、連結不見了要重傳；或是說他已經追蹤了、在等連結。
+"missing_link"：對方說沒收到連結、找不到連結或按鈕、連結不見了要重傳；說我們傳的連結或按鈕在電腦上打不開、看不到、點不了；或是說他已經追蹤了、在等連結。對方說的是教學裡的檔案、外掛或程式打不開、不能用，不算這一類。
 "quota"：對方在說 Claude 的額度或 token 很快用完、常常要等額度恢復，不管是抱怨還是問怎麼辦。對方手上的頁面本身就在教省額度的話不算，用其他類。
-"tutorial"：對方想學某個主題、問創作者有沒有某個主題的教學、請他教，或請他出某個主題的內容；回答「想學什麼」也算。這一類創作者要親自知道，一律交給他，不寫回覆。對方問的是手上這一頁怎麼做，不算這一類。
+"tutorial"：對方想學某個主題、問創作者有沒有某個主題的教學、請他教，或請他出某個主題的內容；回答「想學什麼」也算。這一類不在這裡寫回覆（answer 留空），下一步會另外回，創作者每一則都會收到通知。對方問的是手上這一頁怎麼做，不算這一類。
 "no_question"：對方表示沒有問題、清楚了、不難、還沒試、之後再試，而且沒有還沒回答的問題。
 "thanks"：對方只是道謝或稱讚。
 "stuck"：對方說不會用、看不懂、卡住了，但沒說是哪一步。
@@ -116,7 +119,7 @@ const SYSTEM_PROMPT = `你在幫一位 Instagram 創作者處理私訊。他教�
 "asks_if_ai"：對方在問回覆他的是不是 AI、機器人、自動回覆，或是不是本人。
 "wants_human"：對方明確要找本人、真人。
 "auto_reply"：這則是對方帳號的自動回覆、離線訊息或客服選單，不是人打的。
-"other"：其他全部，交給創作者本人回。包括：頁面和回覆指南裡都找不到答案的問題、【回覆指南】寫明只有他本人回的事（合作和報價、他的課程和教學服務這些）、抱怨、閒聊、分享近況，以及任何你不確定的情況。
+"other"：其他全部。這一類不在這裡寫回覆（answer 留空）：下一步會另外判斷，答得出來的直接回，該由創作者本人回的交給他。包括：頁面和回覆指南裡都找不到答案的問題、【回覆指南】寫明只有他本人回的事（合作和報價、他的課程和教學服務這些）、抱怨、閒聊、分享近況，以及任何你不確定的情況。
 
 answer 的寫法（只有 "page_question" 要寫，其他類一律填空字串）：
 - 說話的方式照【回覆指南】的「語氣」：那是他本人的寫法，長度、稱呼、句尾都跟著它。
@@ -330,6 +333,8 @@ export interface AskOptions {
   temperature?: number;
   /** JSON schema of the answer, for models that can be held to one. */
   schema?: Record<string, unknown>;
+  /** Pictures to look at. Claude only: asked of anything else, the request fails. */
+  images?: FetchedImage[];
 }
 
 /**
@@ -359,8 +364,10 @@ export async function askModel(
       system: part("system"),
       user: part("user"),
       schema: options.schema,
+      images: options.images,
     });
   }
+  if (options.images?.length) throw new Error(REASON.cannotSee);
   return askGroq({ apiKey, model, messages, temperature: options.temperature });
 }
 

@@ -30,9 +30,9 @@ import {
 import { decryptToken } from "@/lib/meta/oauth";
 import { matchKeywords } from "@/lib/utils/keyword-matcher";
 import { claimTriage, resumeTriage, runTriage, type TriageInput } from "@/lib/triage";
-import { getReplyDelaySeconds } from "@/lib/triage/config";
+import { CANNED_REPLIES, getReplyDelaySeconds } from "@/lib/triage/config";
 import { findKeywordCampaign } from "@/lib/triage/keyword-dm";
-import { markBotActivity } from "@/lib/triage/state";
+import { markBotActivity, markOffered, releaseResend } from "@/lib/triage/state";
 import { reserveDMSlot } from "@/lib/utils/rate-limiter";
 import {
   releaseWorkspaceDMReservation,
@@ -132,7 +132,8 @@ async function sendRevealDirectMessage(
   automation: RevealAutomation,
   userId: string,
   commenterName: string | null,
-  context: string
+  context: string,
+  plainText = false
 ): Promise<void> {
   if (automation.trackedLinks.length === 0) {
     await sendDirectMessage(
@@ -148,12 +149,31 @@ async function sendRevealDirectMessage(
     return;
   }
 
-  // Try button template first; if Meta rejects it, fall back to inline links.
   const bodyText =
     renderMessageWithoutLink({
       message: automation.dmMessage,
       commenterName,
     }) || "Here's your link:";
+
+  // Words only, when asked for: Instagram on a computer does not show a
+  // button template, so someone who cannot open their link there is sent it
+  // as text, which opens anywhere.
+  if (plainText) {
+    await sendDirectMessage(
+      accessToken,
+      automation.instagramAccount.instagramId,
+      userId,
+      buildInlineLinkFallback(
+        automation.dmMessage,
+        commenterName,
+        automation.trackedLinks,
+        bodyText
+      )
+    );
+    return;
+  }
+
+  // Try button template first; if Meta rejects it, fall back to inline links.
   const buttons = buildLinkButtons(
     automation.trackedLinks,
     automation.linkButtonLabel
@@ -693,7 +713,8 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
  * IGSID (same id as their comment author id), which we DM directly.
  */
 async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
-  const { instagramAccountId, userId, payload, fallback, strictFollow } = job.data;
+  const { instagramAccountId, userId, payload, fallback, strictFollow, plainText, offer } =
+    job.data;
 
   const isFollowCheck = payload.startsWith("followcheck:");
   if (!isFollowCheck && !payload.startsWith("reveal:")) return;
@@ -766,6 +787,29 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
     const follows = await getUserFollowStatus(accessToken, userId);
     if (follows === false || (strictFollow && follows !== true)) {
       if (fallback) return;
+      if (plainText) {
+        // Asked in words, with nothing to tap: the person types that they
+        // followed, and DM triage sends the link then. For that to work, what
+        // triage counted as its one re-send is given back, and the offer this
+        // was fulfilling is opened again.
+        try {
+          await sendDirectMessage(
+            accessToken,
+            automation.instagramAccount.instagramId,
+            userId,
+            CANNED_REPLIES.follow_first
+          );
+        } catch (error) {
+          console.log("[DM Worker] Failed to send the follow request:", formatError(error));
+        }
+        try {
+          await releaseResend(instagramAccountId, userId, automation.id);
+          if (offer) await markOffered(instagramAccountId, userId, offer);
+        } catch (error) {
+          console.error("[Triage] Could not reopen a re-send:", error);
+        }
+        return;
+      }
       const promptText = renderMessageWithoutLink({
         message:
           automation.followPromptMessage ||
@@ -819,7 +863,8 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
       automation,
       userId,
       commenterName,
-      "postback"
+      "postback",
+      plainText === true
     );
     // Optional appreciation follow-up: once the link has been delivered, send a
     // short thank-you. It is scheduled as its own delayed job so it can go out
@@ -959,13 +1004,16 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
 
   // A picture or file with no text: nothing for a keyword campaign to match
   // (an "any word" campaign must not fire on it either), so it goes to triage.
+  // It waits like a typed message does: a screenshot usually comes with a
+  // line of text just before or after it, and the two are one question.
   if (job.data.attachmentKind) {
-    await runTriage({
+    await scheduleTriage({
       instagramAccountId,
       messageId,
       messageText: "",
       senderId,
       attachmentKind: job.data.attachmentKind,
+      attachmentUrls: job.data.attachmentUrls,
     });
     return;
   }

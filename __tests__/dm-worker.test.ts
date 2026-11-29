@@ -134,12 +134,16 @@ const {
   mockClaimTriage,
   mockResumeTriage,
   mockMarkBotActivity,
+  mockMarkOffered,
+  mockReleaseResend,
   mockFindKeywordCampaign,
 } = vi.hoisted(() => ({
   mockRunTriage: vi.fn(),
   mockClaimTriage: vi.fn(async () => null as { logId: string } | null),
   mockResumeTriage: vi.fn(),
   mockMarkBotActivity: vi.fn(),
+  mockMarkOffered: vi.fn(),
+  mockReleaseResend: vi.fn(),
   mockFindKeywordCampaign: vi.fn(async () => null as { automationId: string; keyword: string } | null),
 }));
 
@@ -149,7 +153,11 @@ vi.mock("@/lib/triage", () => ({
   resumeTriage: mockResumeTriage,
 }));
 vi.mock("@/lib/triage/keyword-dm", () => ({ findKeywordCampaign: mockFindKeywordCampaign }));
-vi.mock("@/lib/triage/state", () => ({ markBotActivity: mockMarkBotActivity }));
+vi.mock("@/lib/triage/state", () => ({
+  markBotActivity: mockMarkBotActivity,
+  markOffered: mockMarkOffered,
+  releaseResend: mockReleaseResend,
+}));
 
 import { createDMWorker } from "../lib/queue/dm-worker";
 
@@ -1420,13 +1428,29 @@ describe("DM Worker — a typed DM is answered after a wait", () => {
     expect(mockQueueAdd).not.toHaveBeenCalled();
   });
 
-  it("does not make a picture wait: nothing is sent for it, and the owner should hear now", async () => {
+  // A screenshot usually comes with a line of text just before or after it:
+  // the two are one question, so the picture waits for its turn too.
+  it("makes a picture wait like a typed message, and passes on where it can be fetched", async () => {
     const processor = getProcessor();
-    await processor(typedDm({ messageText: "", attachmentKind: "image" }));
+    await processor(
+      typedDm({
+        messageText: "",
+        attachmentKind: "image",
+        attachmentUrls: ["https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=1"],
+      })
+    );
 
-    expect(mockRunTriage).toHaveBeenCalledTimes(1);
-    expect(mockClaimTriage).not.toHaveBeenCalled();
-    expect(mockQueueAdd).not.toHaveBeenCalled();
+    expect(mockRunTriage).not.toHaveBeenCalled();
+    expect(mockClaimTriage).toHaveBeenCalledTimes(1);
+    expect(mockClaimTriage.mock.calls[0]).toEqual([
+      expect.objectContaining({
+        messageText: "",
+        attachmentKind: "image",
+        attachmentUrls: ["https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=1"],
+      }),
+    ]);
+    expect(mockQueueAdd).toHaveBeenCalledTimes(1);
+    expect(mockQueueAdd.mock.calls[0][0]).toBe("process-triage");
   });
 
   it("acts on the claimed message when the wait is over", async () => {
@@ -1519,5 +1543,93 @@ describe("DM Worker — a campaign re-sent because the link never came", () => {
 
     expect(mockGetUserFollowStatus).not.toHaveBeenCalled();
     expect(mockSendDirectMessage).toHaveBeenCalledTimes(1);
+  });
+
+  // Instagram on a computer does not show a button template: someone who
+  // cannot open their link there is sent words.
+  describe("as plain text", () => {
+    const linked = {
+      ...gated,
+      dmMessage: "這是完整的步驟和指令 👇 {link}",
+      linkButtonLabel: "打開教學",
+      trackedLinks: [{ slug: "abc123", label: null, destinationUrl: "https://claude.ai/artifact/x" }],
+    };
+    const sentText = () => mockSendDirectMessage.mock.calls[0][3] as string;
+
+    beforeEach(() => {
+      mockPrisma.automation.findFirst.mockResolvedValue(linked);
+      mockReleaseResend.mockReset();
+      mockReleaseResend.mockResolvedValue(undefined);
+      mockMarkOffered.mockReset();
+      mockMarkOffered.mockResolvedValue(undefined);
+    });
+
+    it("sends a follower the link written out, with no button", async () => {
+      mockGetUserFollowStatus.mockResolvedValue(true);
+      const processor = getProcessor();
+      await processor(resend({ plainText: true }));
+
+      expect(mockSendDirectMessageWithLinkButton).not.toHaveBeenCalled();
+      expect(mockSendDirectMessage).toHaveBeenCalledTimes(1);
+      expect(sentText()).toContain("這是完整的步驟和指令 👇");
+      expect(sentText()).toMatch(/https?:\/\/\S+abc123/);
+      // The link went out: the one re-send of the day stays used.
+      expect(mockReleaseResend).not.toHaveBeenCalled();
+    });
+
+    it("still sends the button to a follower when plain text was not asked for", async () => {
+      mockGetUserFollowStatus.mockResolvedValue(true);
+      const processor = getProcessor();
+      await processor(resend());
+
+      expect(mockSendDirectMessageWithLinkButton).toHaveBeenCalledTimes(1);
+      expect(mockSendDirectMessage).not.toHaveBeenCalled();
+    });
+
+    it.each([false, null])(
+      "asks someone who does not follow (%s) to follow and say so, in words",
+      async (follows) => {
+        mockGetUserFollowStatus.mockResolvedValue(follows);
+        const processor = getProcessor();
+        await processor(resend({ plainText: true }));
+
+        expect(mockSendDirectMessageWithButton).not.toHaveBeenCalled();
+        expect(mockSendDirectMessageWithLinkButton).not.toHaveBeenCalled();
+        expect(mockSendDirectMessage).toHaveBeenCalledWith(
+          "decrypted_token",
+          "ig_456",
+          "commenter_999",
+          "麻煩你先追蹤我～追蹤好了打「已追蹤」給我，我就把連結傳給你"
+        );
+      }
+    );
+
+    // What went out was the request to follow, not the link: their "I
+    // followed" must still be able to get it today.
+    it("gives the day's re-send back when it only asked them to follow", async () => {
+      mockGetUserFollowStatus.mockResolvedValue(false);
+      const processor = getProcessor();
+      await processor(resend({ plainText: true }));
+
+      expect(mockReleaseResend).toHaveBeenCalledWith("ig_456", "commenter_999", "auto_789");
+      expect(mockMarkOffered).not.toHaveBeenCalled();
+    });
+
+    it("opens the offer again for someone who has to follow first", async () => {
+      mockGetUserFollowStatus.mockResolvedValue(false);
+      const processor = getProcessor();
+      await processor(resend({ plainText: true, offer: "K26" }));
+
+      expect(mockMarkOffered).toHaveBeenCalledWith("ig_456", "commenter_999", "K26");
+    });
+
+    it("does not fail the job when the offer cannot be opened again", async () => {
+      mockGetUserFollowStatus.mockResolvedValue(false);
+      mockReleaseResend.mockRejectedValue(new Error("redis down"));
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      const processor = getProcessor();
+      await expect(processor(resend({ plainText: true }))).resolves.toBeUndefined();
+      errorSpy.mockRestore();
+    });
   });
 });

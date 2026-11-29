@@ -13,6 +13,8 @@ import Anthropic from "@anthropic-ai/sdk";
  *   - No sampling settings: current models reject them.
  *   - The answer is asked for as JSON in a fixed shape, so a reply cannot come
  *     back as prose.
+ *   - A request may carry pictures (a screenshot someone sent), which every
+ *     current Claude model can look at.
  *   - If a safety check declines the request, the API retries it once on the
  *     model Anthropic recommends as a stand-in. Haiku has no stand-in, and
  *     must not be sent the setting.
@@ -39,6 +41,12 @@ export interface ClaudeRequest {
   user: string;
   /** JSON schema the answer must follow. */
   schema?: Record<string, unknown>;
+  /** Pictures to look at, placed in front of the text. */
+  images?: {
+    mediaType: "image/jpeg" | "image/png" | "image/gif" | "image/webp";
+    /** Base64. */
+    data: string;
+  }[];
 }
 
 export interface ClaudeUsage {
@@ -148,11 +156,24 @@ function textOf(content: ReadonlyArray<{ type: string; text?: unknown }>): strin
  */
 export async function askClaude(request: ClaudeRequest): Promise<string> {
   const client = clientFor(request.apiKey);
+  const pictures = (request.images ?? []).map((image) => ({
+    type: "image" as const,
+    source: { type: "base64" as const, media_type: image.mediaType, data: image.data },
+  }));
   const base = {
     model: request.model,
     max_tokens: MAX_TOKENS,
     system: request.system,
-    messages: [{ role: "user" as const, content: request.user }],
+    messages: [
+      {
+        role: "user" as const,
+        // Pictures first, then what is asked about them.
+        content:
+          pictures.length > 0
+            ? [...pictures, { type: "text" as const, text: request.user }]
+            : request.user,
+      },
+    ],
   };
   const outputConfig = {
     effort: "low" as const,

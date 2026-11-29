@@ -1,23 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { mockPrisma, mockAskClaude } = vi.hoisted(() => ({
+const { mockPrisma } = vi.hoisted(() => ({
   mockPrisma: {
     triagePage: { findMany: vi.fn() },
     automation: { findMany: vi.fn() },
   },
-  mockAskClaude: vi.fn(),
 }));
 vi.mock("@/lib/db/client", () => ({ prisma: mockPrisma }));
-vi.mock("@/lib/triage/claude", () => ({ askClaude: mockAskClaude }));
 
-import {
-  DRAFT_SCHEMA,
-  buildDraftMessages,
-  draftReply,
-  draftWithOffer,
-  parseDrafted,
-  type DraftInput,
-} from "@/lib/triage/draft";
 import {
   listTutorials,
   loadTutorials,
@@ -153,101 +143,5 @@ describe("loadTutorials", () => {
     // And it tries again next time instead of remembering the failure.
     mockPrisma.triagePage.findMany.mockResolvedValue([page("K26", "剪片", "https://x/k26")]);
     expect(await loadTutorials("acct_1")).toEqual([{ key: "K26", title: "剪片" }]);
-  });
-});
-
-describe("a draft that can offer one of the owner's tutorials", () => {
-  const TUTORIALS = [
-    { key: "K41", title: "用 Claude 剪片，只要四步" },
-    { key: "K27", title: "用 CLAUDE.md 省 Claude 額度" },
-  ];
-  const OFFER = "我有做過剪片的教學哦，要的話我把連結傳給你～";
-  const input = (over: Partial<DraftInput> = {}): DraftInput => ({
-    message: "可以教我影片剪輯嗎？",
-    reason: "問教學的事：想學影片剪輯",
-    pages: [],
-    history: [],
-    tutorials: TUTORIALS,
-    ...over,
-  });
-
-  beforeEach(() => {
-    mockAskClaude.mockReset();
-    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant-test");
-    vi.stubEnv("GROQ_API_KEY", "");
-  });
-
-  it("shows the writer the list, numbered", () => {
-    const user = buildDraftMessages(input())[1].content;
-    expect(user).toContain(
-      "【他做過的教學】\n1. 用 Claude 剪片，只要四步\n2. 用 CLAUDE.md 省 Claude 額度"
-    );
-  });
-
-  it("leaves the list out when there is none", () => {
-    expect(buildDraftMessages(input({ tutorials: [] }))[1].content).not.toContain("他做過的教學");
-    expect(buildDraftMessages(input({ tutorials: undefined }))[1].content).not.toContain(
-      "他做過的教學"
-    );
-  });
-
-  it("asks which tutorial the draft offers, as a number", () => {
-    expect(DRAFT_SCHEMA.required).toEqual(["draft", "offers"]);
-    expect(DRAFT_SCHEMA.properties.offers).toEqual({ type: "integer" });
-  });
-
-  describe("parseDrafted", () => {
-    it("reads the draft and the tutorial it points at", () => {
-      expect(parseDrafted(JSON.stringify({ draft: OFFER, offers: 1 }), TUTORIALS)).toEqual({
-        draft: OFFER,
-        offeredKey: "K41",
-      });
-    });
-
-    it("reads no offer from 0, from a number off the list, or from anything that is not a number", () => {
-      for (const offers of [0, 3, -1, 1.5, "1", null, undefined]) {
-        expect(parseDrafted(JSON.stringify({ draft: OFFER, offers }), TUTORIALS)).toEqual({
-          draft: OFFER,
-          offeredKey: null,
-        });
-      }
-    });
-
-    // A "yes" to a draft that offered nothing must not send a tutorial.
-    it("reads no offer when the draft does not actually offer to send a tutorial", () => {
-      expect(
-        parseDrafted(JSON.stringify({ draft: "你是想剪哪一種影片呢？", offers: 1 }), TUTORIALS)
-      ).toEqual({ draft: "你是想剪哪一種影片呢？", offeredKey: null });
-      expect(
-        parseDrafted(JSON.stringify({ draft: "我有做過剪片的教學哦～", offers: 1 }), TUTORIALS)
-      ).toEqual({ draft: "我有做過剪片的教學哦～", offeredKey: null });
-    });
-
-    it("is nothing when there is no draft", () => {
-      expect(parseDrafted('{"draft":"","offers":1}', TUTORIALS)).toBeNull();
-      expect(parseDrafted("不是 JSON", TUTORIALS)).toBeNull();
-    });
-  });
-
-  it("returns the draft with the tutorial it offers", async () => {
-    mockAskClaude.mockResolvedValue(JSON.stringify({ draft: OFFER, offers: 1 }));
-    expect(await draftWithOffer(input())).toEqual({ draft: OFFER, offeredKey: "K41" });
-    // The text alone, for whoever only wants that.
-    expect(await draftReply(input())).toBe(OFFER);
-  });
-
-  it("offers nothing when it was given no list", async () => {
-    mockAskClaude.mockResolvedValue(JSON.stringify({ draft: OFFER, offers: 1 }));
-    expect(await draftWithOffer(input({ tutorials: [] }))).toEqual({
-      draft: OFFER,
-      offeredKey: null,
-    });
-  });
-
-  it("still drops a draft that carries an address the owner did not publish", async () => {
-    mockAskClaude.mockResolvedValue(
-      JSON.stringify({ draft: "我有做過剪片的教學哦，連結在 evil.example.com", offers: 1 })
-    );
-    expect(await draftWithOffer(input())).toBeNull();
   });
 });

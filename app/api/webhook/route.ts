@@ -221,6 +221,7 @@ export async function POST(request: NextRequest) {
             messageText: "",
             senderId: event.senderId,
             attachmentKind: event.kind,
+            ...(event.urls ? { attachmentUrls: event.urls } : {}),
           },
           {
             jobId: `message_${event.instagramAccountId}_${Buffer.from(

@@ -23,6 +23,7 @@ export const GUIDE_SECTIONS = {
   tone: "語氣",
   situations: "固定的幾種情況",
   answers: "常見問題",
+  unanswered: "頁面沒寫的問題",
   ownerOnly: "只有我本人回",
 } as const;
 
@@ -58,6 +59,7 @@ const INTRODUCTION = "【回覆指南】下面是創作者本人寫的。文中�
  * The guide as the last part of a system prompt, cut down to the sections that
  * request needs: a model sorting a message has no use for how a fixed line is
  * worded, and one wording a fixed line has no use for the standing answers.
+ * Only the one that answers what the page does not is told how far it may go.
  */
 export function guideBlock(sections: GuideSection[]): string {
   const parts = sections

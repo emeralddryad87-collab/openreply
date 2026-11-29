@@ -146,6 +146,25 @@ describe("askClaude", () => {
       });
     });
 
+    it("puts the pictures in front of the text when there are any", async () => {
+      await ask({ images: [{ mediaType: "image/jpeg", data: "aGVsbG8=" }] });
+
+      expect(mockBetaCreate.mock.calls[0][0].messages).toEqual([
+        {
+          role: "user",
+          content: [
+            { type: "image", source: { type: "base64", media_type: "image/jpeg", data: "aGVsbG8=" } },
+            { type: "text", text: "對方的訊息" },
+          ],
+        },
+      ]);
+    });
+
+    it("sends plain text, as before, when there are none", async () => {
+      await ask({ images: [] });
+      expect(mockBetaCreate.mock.calls[0][0].messages).toEqual([{ role: "user", content: "對方的訊息" }]);
+    });
+
     it.each(["claude-sonnet-5-5", "claude-fable-5-2"])(
       "sends %s the same request",
       async (model) => {

@@ -47,6 +47,9 @@ import {
   claimAiAlert,
   claimNotifySlot,
   claimResend,
+  getAttachmentUrls,
+  releaseResend,
+  saveAttachmentUrls,
   clearAskedHuman,
   clearOffered,
   getOffered,
@@ -332,6 +335,14 @@ describe("re-sending a link that never came", () => {
     expect(await claimResend("ig_1", "user_1", "auto_1")).toBe(true);
   });
 
+  // Asked to follow first, the person follows and says so: that must still
+  // be able to send the link on the same day.
+  it("can be given back, when what went out was not the link", async () => {
+    expect(await claimResend("ig_1", "user_1", "auto_1")).toBe(true);
+    await releaseResend("ig_1", "user_1", "auto_1");
+    expect(await claimResend("ig_1", "user_1", "auto_1")).toBe(true);
+  });
+
   it("is counted separately for another person, another campaign and another account", async () => {
     expect(await claimResend("ig_1", "user_1", "auto_1")).toBe(true);
     expect(await claimResend("ig_1", "user_2", "auto_1")).toBe(true);
@@ -354,5 +365,33 @@ describe("telling the owner that a model setting is refused", () => {
     expect(await claimAiAlert("bad_key:abc")).toBe(true);
     expect(await claimAiAlert("bad_key:def")).toBe(true);
     expect(await claimAiAlert("bad_model:abc")).toBe(true);
+  });
+});
+
+describe("where a picture can be fetched", () => {
+  const URLS = ["https://lookaside.fbsbx.com/a", "https://lookaside.fbsbx.com/b"];
+
+  it("is kept for the turn that will look at it", async () => {
+    await saveAttachmentUrls("log_1", URLS);
+    expect(await getAttachmentUrls("log_1")).toEqual(URLS);
+    expect(await getAttachmentUrls("log_2")).toEqual([]);
+  });
+
+  it("is kept for half an hour, not longer: the addresses are signed and short-lived", async () => {
+    await saveAttachmentUrls("log_1", URLS);
+    vi.advanceTimersByTime(29 * 60 * 1000);
+    expect(await getAttachmentUrls("log_1")).toEqual(URLS);
+    vi.advanceTimersByTime(2 * 60 * 1000);
+    expect(await getAttachmentUrls("log_1")).toEqual([]);
+  });
+
+  it("keeps the first three of a message's pictures", async () => {
+    await saveAttachmentUrls("log_1", [...URLS, "https://lookaside.fbsbx.com/c", "https://lookaside.fbsbx.com/d"]);
+    expect(await getAttachmentUrls("log_1")).toHaveLength(3);
+  });
+
+  it("stores nothing for a message with no pictures", async () => {
+    await saveAttachmentUrls("log_1", []);
+    expect(await getAttachmentUrls("log_1")).toEqual([]);
   });
 });

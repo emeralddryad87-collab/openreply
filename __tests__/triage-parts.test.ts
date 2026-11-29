@@ -804,6 +804,34 @@ describe("parseAttachmentEvents", () => {
     ]);
   });
 
+  it("passes on where a picture can be fetched", () => {
+    const [event] = parseAttachmentEvents(
+      payloadWith({
+        mid: "m9",
+        attachments: [
+          { type: "image", payload: { url: "https://lookaside.fbsbx.com/a" } },
+          { type: "image", payload: { url: "https://lookaside.fbsbx.com/b" } },
+          { type: "image", payload: {} },
+        ],
+      }) as never
+    );
+    expect(event).toMatchObject({ kind: "image" });
+    expect(event.urls).toEqual(["https://lookaside.fbsbx.com/a", "https://lookaside.fbsbx.com/b"]);
+  });
+
+  // The model cannot watch or listen: where those are is of no use to it.
+  it("passes on no address for a video, a voice note or a file", () => {
+    for (const type of ["video", "audio", "file"]) {
+      const [event] = parseAttachmentEvents(
+        payloadWith({
+          mid: "m9",
+          attachments: [{ type, payload: { url: "https://lookaside.fbsbx.com/a" } }],
+        }) as never
+      );
+      expect(event).not.toHaveProperty("urls");
+    }
+  });
+
   it.each(["video", "audio", "file"])("returns a %s as well", (type) => {
     const [event] = parseAttachmentEvents(
       payloadWith({ mid: "m9", attachments: [{ type }] }) as never

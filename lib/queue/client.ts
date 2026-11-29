@@ -49,6 +49,14 @@ export interface ProcessPostbackJob {
   // someone who wrote that the link never came. The link then goes only to a
   // confirmed follower; anyone else gets the follow prompt and its button.
   strictFollow?: boolean;
+  // Send words, not buttons: Instagram on a computer does not show a button
+  // template, and someone who cannot open their link there is why this is
+  // being sent. The follower gets the link as text; anyone else is asked, in
+  // text, to follow and to say so.
+  plainText?: boolean;
+  // The offer this send fulfils (see markOffered). It is opened again for
+  // someone who is asked to follow first, so their "I followed" still gets it.
+  offer?: string;
 }
 
 // Scheduled after the link is delivered, to send the appreciation follow-up.
@@ -74,6 +82,8 @@ export interface ProcessMessageJob {
   // Set when the DM is a picture, video, voice note or file with no text.
   // Campaigns never see these; they go to DM triage only.
   attachmentKind?: "image" | "video" | "audio" | "file";
+  // Where the pictures can be fetched, when the attachment is pictures.
+  attachmentUrls?: string[];
 }
 
 // A typed DM that DM triage has claimed and will answer after a short wait

@@ -7,20 +7,22 @@ Handles the inbound DMs that no campaign keyword claimed.
 | "no questions", "all clear", "got it" (沒問題, 都很清楚, 都理解, 了解, …) | a sign-off line. The owner's own: 好的哦，如果有任何問題都歡迎來問我~ |
 | "thanks" (謝謝, thanks, …) | a thanks line. The owner's own: 不用客氣~ 有問題都可以問我 — or just 不用客氣~ when a line that already invited questions went out in the last ten minutes |
 | a campaign keyword, or a plain request for it (PDF, 外掛, 請問外掛呢？) | answered by that campaign itself — follow gate, link button and follow-up — as if they had commented it. Once a day per person; a second ask goes to the owner. "外掛打不開" is not a request and goes to the owner too. |
-| "I never got the link", "there is no button" (沒收到, 沒有按鈕, 找不到連結, …), or "I followed you" typed instead of tapping the button (已追蹤, 您好! 我已追蹤, …) | their latest running campaign is sent again, the way a tap on its button would send it: a confirmed follower gets the link, anyone else gets the follow prompt and its button. Once a day per person and campaign; a second time goes to the owner. The owner is told of every re-send (his rule, 11-26). |
+| "I never got the link", "there is no button", "I cannot open it on my computer" (沒收到, 沒有按鈕, 找不到連結, 電腦看不到連結, …), or "I followed you" typed instead of tapping the button (已追蹤, 您好! 我已追蹤, …) | the link of their latest running campaign is sent again, as plain text. A confirmed follower gets the link; anyone else is asked, in text, to follow and to type 已追蹤, which then gets it. Once a day per person and campaign; a second time goes to the owner. The owner is told of every re-send (his rule, 11-26). |
 | a bare acknowledgement (可以, 好的, ok, 👍) | the same sign-off line: it is nearly always the answer to "does that make sense?" |
 | "not hard", "will try later" (不會, 還好, 等下才試試, 還沒試) | the same sign-off line |
 | "I do not get it", "it is hard" (不知道如何使用, 看不懂, 覺得難), with no word about which part | asked which step, and for a screenshot. The owner's own: 請問你是哪一步卡住了呢？可以截圖給我看嘛？ Still stuck after that: the owner is notified. |
 | new to AI tools and asks where to begin | told where to start. The owner's own: 你可以先想一下你現在目前遇到最麻煩可是又最繁雜的手頭工作… |
 | asks whether it can be done on a phone | told it takes a computer. The owner's own: 這個要用電腦才能做哦，手機目前沒辦法～ |
 | their Claude quota keeps running out | an offer: 我有做過省額度的教學哦，如果要的話我可以把連結傳給你～ A yes sends the campaign of the quota tutorial (`QUOTA_TUTORIAL_PAGE_KEY`), with the same follow check as above. Not offered to someone who already holds that page, or when its campaign is not running: the owner is notified instead. |
-| wants to learn a topic, asks whether there is a tutorial on one, asks to be taught (可以教我影片剪輯嗎, 可以出一集教 Gemini 嗎) | no reply; the owner is notified every time (his rule, 11-26), with a draft. The draft is given the list of tutorials he can send right now and offers the one that fits (我有做過剪片的教學哦，要的話我把連結傳給你～); it never recommends a tool he has not taught. If he sends that draft as it is, the person's "yes" sends them that tutorial through its campaign, and he is told. |
-| a picture, video, voice note or file | no reply; the owner is notified (nobody else can look at it) |
+| wants to learn a topic, asks whether there is a tutorial on one, asks to be taught (可以教我影片剪輯嗎, 可以出一集教 Gemini 嗎) | the model is given the list of tutorials the owner can send right now and offers the one that fits (我有做過剪片的教學哦，要的話我把連結傳給你～). It never claims a tutorial that is not on the list and never recommends a tool he has not taught. The person's "yes" sends them that tutorial through its campaign. The owner is told of every one of these (his rule, 11-26). |
+| a picture | the model looks at it — a screenshot of what went wrong is usually the whole question — and the message is answered like any other the page does not settle. The notice says what the picture showed. Sent with a line of text, the two are answered as one. |
+| a video, a voice note or a file | no reply; the owner is notified (the model cannot open these) |
 | the other account's own auto-reply (an away message, a bot menu, "此為系統自動訊息") | nothing: no reply and no notice. It is still written to the log. |
 | a question the page they were sent, or one of the owner's standing answers, settles | an answer in one sentence, written from those only, sent as it is (no "（自動回覆）" tag) |
 | "is this an AI?" / "is this the real person?" | always told yes, and asked whether they want the owner. The owner's own: 是的，這是 AI 自動回覆哦～你是想找本人嗎？ A yes hands the conversation to the owner; a no gets the sign-off line. Asked again within ten minutes, the line is not repeated: whatever else that message asks goes to the owner. |
 | asks for the owner in person | the owner is notified, and the person is told so. The owner's own: 好的，已經幫你轉給本人了～ Nothing more is sent to that person for 24 hours. |
-| collaboration, the owner's courses, anything else | no reply; the owner is notified, with a draft reply they can send from the notice (see "Drafts and the buttons under a notice") |
+| anything else the page does not answer: how a tool works, what an error means, small talk | the model answers it, in the owner's voice, when it is sure, and the owner is told what was said (his rule, 11-29; see "What the page does not answer") |
+| collaboration, prices, the owner's courses, a favour asked of him, a complaint, anything the model is not sure of | no reply; the owner is notified |
 
 What each of these lines says is fixed: the owner decided it, and it is written
 in his reply guide with the sentence he would use. Its words are not. In 全開
@@ -34,7 +36,9 @@ own sentence goes out (`lib/triage/config.ts`), and the log says why. A kind of
 line is said to a person once a day, whatever its words were.
 
 The answer to a question is model-written too, from the person's page and the
-guide. A draft for the owner is model-written and goes out only if he sends it.
+guide. What neither settles goes to a second request (`lib/triage/reply.ts`),
+which may lean on what the model knows and decides first whether the message
+is the owner's.
 
 The owner's side of every reply is written down in one file, the reply guide
 (`lib/triage/reply-guide.md`), and the model is given it with every request:
@@ -46,8 +50,8 @@ The owner's side of every reply is written down in one file, the reply guide
   answers (does the free plan work, is Pro enough, Windows or Mac, what Claude
   Code is, …), each with the reply he approved. They are the only thing the
   model may say on those subjects;
-- what only he answers (questions about tutorials, collaborations, prices,
-  his courses).
+- how far the model may go on what the page does not answer;
+- what only he answers (collaborations, prices, his courses, favours).
 
 Each request is sent the sections it needs, not the whole file.
 
@@ -137,17 +141,28 @@ Roll out in that order. The same panel shows what to check between steps:
   that hits it is simply not sent.
 - The model is shown the follow-up question the campaign asks ("does that make
   sense?"), so a one-word DM can be read as the answer to it.
-- The model may answer from the page text, the owner's standing answers and the
-  earlier turns, and may reason from them ("the page lists Mac commands, so a
-  Mac works"). It may not recall: a price, plan, version, command or link that
-  is not written in one of those goes to the owner. An answer containing a
-  link, domain or file name that is on neither the page nor the standing
-  answers is thrown away.
+- The request that sorts a message may answer from the page text, the owner's
+  standing answers and the earlier turns, and may reason from them ("the page
+  lists Mac commands, so a Mac works"). It may not recall: a price, plan,
+  version, command or link that is not written in one of those is left to the
+  request that answers what the page does not.
+- No reply carries a link the owner did not publish. A link, domain or file
+  name that is on neither the person's pages nor in the reply guide drops the
+  reply, and the message becomes the owner's. A tutorial page's own address is
+  never handed out by a reply either: it is the campaign's to send, after its
+  follow check.
 - A screenshot is asked for only when the person says something went wrong,
   never in reply to a "can it / does it / how much" question.
 - A link is re-sent once a day per person and campaign, and only a confirmed
   follower gets it: nobody tapped "I'm following" there, so a follow status
-  Instagram will not confirm gets the follow prompt, not the link.
+  Instagram will not confirm gets the request to follow, not the link. Both go
+  out as plain text: Instagram on a computer does not show the button template
+  a campaign's own messages use (Meta documents it as unavailable on the web),
+  and "I cannot open it on my computer" is why many of these people write.
+- A picture is fetched only from Instagram's own addresses, over HTTPS, up to
+  7 MB and three per turn. Its address is kept in Redis for half an hour and
+  never written to the database or the log; what is kept of a picture is the
+  sentence the model writes about it.
 - A failed send or model call is logged and never retried.
 
 ### How the owner's replies are told apart from the bot's
@@ -204,6 +219,19 @@ message ends with one link to the sender's profile. No reasons, no extra text:
     16:38「我好像裝完了」
     https://www.instagram.com/some_fan/
 
+Most notices only tell. When the model answered, or a link was sent again, the
+person's message is shown with what was said or done under it, the heading says
+so, and the notice arrives without a sound:
+
+    IG 私訊 AI 已處理：some_fan
+    15:53「［圖片］」
+    15:53 🖼 圖片內容：終端機顯示 claude is not recognized
+    15:53 🤖 AI 已回「這是 Claude Code 還沒裝好哦，先照官方這頁裝起來～」
+    https://www.instagram.com/some_fan/
+
+The phone rings for what needs the owner (`IG 私訊需要你回`). A quiet notice
+does not count as a ring, so the next message that needs him still rings.
+
 Within half an hour of the last ring, a new line is added to the message that
 is already there; Telegram does not ring for an edit. After that, the stacked
 message is sent afresh and the old copy deleted, so the phone rings once and
@@ -216,14 +244,53 @@ sent as the `x-triage-secret` header) receives each notice as a JSON `POST` with
 person every 30 minutes (a POST cannot be edited afterwards). Telegram wins when
 both are set. A webhook has no buttons, so it gets no drafts.
 
+## What the page does not answer
+
+Until 2026-11-29 every message the page did not settle became a draft for the
+owner to approve. He approved a quarter of them and the rest waited. His reason
+for changing it: asked how something works, he asks the model too. So the model
+now answers these itself, and he is told afterwards.
+
+`lib/triage/reply.ts` is one request per such message. The model is given the
+message, why the sorting step left it, the titles of the pages the person
+holds and the start of the newest, the day's earlier turns, the question the
+campaign asked, the list of tutorials the owner can send, any pictures, and the
+reply guide. It decides one of three things:
+
+| It says | What happens |
+|---|---|
+| the message is the owner's (`owner`) | nothing is sent; the owner is notified with the reason. His list is in the guide (collaborations, prices, courses, Hong Kong / Macau / mainland China), and the rules add: a favour asked of him, a thread he had in private, a complaint, an advertisement, anything it is not sure of. |
+| the person cannot get or open their link (`resend`) | the campaign's link is sent again as plain text, with the follow check |
+| a reply | it is sent, and the owner is told what was said |
+
+What is checked before a reply is sent, whatever the model wrote:
+
+- at most a few sentences (400 characters);
+- no link the owner did not publish: such a reply is dropped and the message
+  becomes his;
+- a reply that hands out a tutorial page's own address, or is written in
+  simplified characters, is not sent: it is shown to the owner as a draft;
+- a tutorial is offered only when the reply really offers to send one and the
+  model pointed at an entry of the list; the offer then stays open for twelve
+  hours, and a plain "yes" (or "I followed", from someone asked to follow
+  first) sends that tutorial;
+- the day's cap on automatic replies applies; past it the owner is told.
+
+It does not say it is an AI unless the person asks, and never denies it when
+they do. A reply Instagram refuses to send is reported to the owner: nobody
+approved it, so nobody else would know.
+
+In 試跑 and 只開固定回覆 the request is not made, and the owner is notified as
+before.
+
 ## Drafts and the buttons under a notice
 
-In 全開, a message that is handed to the owner arrives with a draft reply,
-written by the model in the owner's voice, and three buttons:
+A draft is now the exception: a reply the model wrote that may not go out by
+itself (see above). It arrives under the notice with three buttons:
 
     IG 私訊需要你回：some_fan
-    15:53「想找你合作，方便給我報價嗎」
-    草稿：可以呀～你是想合作哪一種形式呢？
+    15:53「可以再給我一次連結嗎」
+    草稿：連結在這裡哦～ https://claude.ai/artifact/…
     https://www.instagram.com/some_fan/
     [ 送出 ]  [ 修改 ]  [ 不用回 ]
 
@@ -236,35 +303,15 @@ written by the model in the owner's voice, and three buttons:
 Afterwards the notice shows what went out and the buttons are gone:
 
     IG 私訊已回：some_fan
-    15:53「想找你合作，方便給我報價嗎」
-    15:55 ✅ 已回「可以呀～你是想合作哪一種形式呢？」
+    15:53「可以再給我一次連結嗎」
+    15:55 ✅ 已回「連結在這裡哦～ https://claude.ai/artifact/…」
     https://www.instagram.com/some_fan/
 
 **A draft is never sent by itself.** The only code that turns one into a
 message is `lib/triage/owner-actions.ts`, and it acts on one thing only: a tap
-or a reply from the chat the notices go to.
-
-What a draft is (`lib/triage/draft.ts`):
-
-- A separate request to the model, made only when a message is handed over.
-  The request that sorts messages — and so decides what is sent automatically —
-  is not touched by it. If the draft request fails, or the model has nothing
-  sensible to say, the notice simply arrives without a draft.
-- At most a few sentences (400 characters), in the tone of the owner's own
-  fixed lines, with no "（自動回覆）" tag: the owner is the one sending it.
-- It does not speak for the owner on what only the owner knows — whether a
-  collaboration or a course is on, prices, dates. It asks the person what they
-  need instead, and the owner carries on from there.
-- It may carry only links that are on the pages the person was sent, or those
-  pages' own addresses (so "here is the link again" can be drafted). A draft
-  with any other link is thrown away.
-- The model is given the person's message, why it was handed over, the titles
-  and links of the pages they were sent, the start of the newest page, and the
-  day's earlier turns as far as this app saw them.
-
-There is no draft for a picture or file, for a conversation the owner is
-answering by hand, when the sender asks for the owner in person, in 試跑 and
-只開固定回覆, or when the model has just failed on that message.
+or a reply from the chat the notices go to. Sending a draft counts as the
+owner having answered in person, so "do you want the owner?" is no longer the
+open question for that conversation.
 
 Guard rails:
 

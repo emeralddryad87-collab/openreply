@@ -9,7 +9,7 @@ import {
 } from "@/lib/triage/ai";
 import { AI_DISCLOSURE_REPLY, CANNED_REPLIES, HANDOFF_REPLY } from "@/lib/triage/config";
 import { guideBlock } from "@/lib/triage/guide";
-import { cleanReply } from "@/lib/triage/reply-text";
+import { cleanReply, hasSimplified } from "@/lib/triage/reply-text";
 
 /**
  * The words of a line whose meaning is fixed.
@@ -127,10 +127,6 @@ export function originalLine(kind: LineKind): string {
   return SPECS[kind].original;
 }
 
-// Characters that exist only in simplified Chinese. The owner writes
-// traditional; a line in simplified would not read as his.
-const SIMPLIFIED_ONLY =
-  /[这们吗没问说还过时给对开关个为东见现发经样两办应让种觉试学习进该请谢欢题击链载页图电脑机费号录认识话别帮实际难复杂软装输设须择么]/;
 const DIGIT = /[0-9０-９]/;
 
 const mostlyLatin = (text: string) =>
@@ -158,7 +154,7 @@ export function checkLine(kind: LineKind, raw: string): { line: string } | { ref
   if (line.includes("\n")) return { refused: "寫了不只一段" };
   if (containsLink(line)) return { refused: "帶了網址" };
   if (DIGIT.test(line)) return { refused: "帶了數字" };
-  if (SIMPLIFIED_ONLY.test(line)) return { refused: "用了簡體字" };
+  if (hasSimplified(line)) return { refused: "用了簡體字" };
   const why = spec.refuse(line);
   return why ? { refused: why } : { line };
 }

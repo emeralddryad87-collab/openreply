@@ -10,6 +10,7 @@ import {
 import { dropPendingDrafts } from "@/lib/triage/draft-store";
 import { draftKeyboard, noticeName, telegram, updateNotice } from "@/lib/triage/notify";
 import {
+  clearAskedHuman,
   getEditPrompt,
   getNoticeThread,
   markBotActivity,
@@ -193,6 +194,11 @@ async function sendReply(
       .catch(() => {});
     return { status: "failed", logId, text, why: plainFailure(error), ...target };
   }
+
+  // The owner has now answered in person, so "do you want the owner?" is no
+  // longer the open question: a "yes" from here on answers what the owner
+  // wrote. Housekeeping: the reply is already out.
+  await clearAskedHuman(target.instagramAccountId, target.senderId).catch(() => {});
 
   // A draft that offered one of the owner's tutorials, sent as drafted: the
   // offer is open, and the person's "yes" will send that tutorial (see

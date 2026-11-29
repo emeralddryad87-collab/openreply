@@ -16,6 +16,16 @@ const WRAPPERS: [string, string][] = [
 const AUTO_SUFFIX = /\s*[（(]\s*自動回覆\s*[）)]\s*$/;
 const SENTENCE_END = /[。！？!?～~\n]/g;
 
+// Characters that exist only in simplified Chinese. The owner writes
+// traditional; a reply in simplified would not read as his.
+const SIMPLIFIED_ONLY =
+  /[这们吗没问说还过时给对开关个为东见现发经样两办应让种觉试学习进该请谢欢题击链载页图电脑机费号录认识话别帮实际难复杂软装输设须择么]/;
+
+/** Whether the text holds characters only simplified Chinese uses. */
+export function hasSimplified(text: string): boolean {
+  return SIMPLIFIED_ONLY.test(text);
+}
+
 /**
  * No label in front, no quotation marks around the whole text, no
  * "(auto-reply)" tag, and no longer than `limit`. Null when nothing usable is

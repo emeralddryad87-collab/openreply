@@ -82,7 +82,7 @@ interface WebhookEntry {
       is_echo?: boolean;
       is_deleted?: boolean;
       is_unsupported?: boolean;
-      attachments?: Array<{ type?: string }>;
+      attachments?: Array<{ type?: string; payload?: { url?: string } }>;
       // Present when the message is a reply to something: one of the account's
       // Stories (`story`) or an earlier message in the thread (`mid`).
       reply_to?: { mid?: string; story?: { id?: string; url?: string } };
@@ -255,6 +255,11 @@ export interface WebhookAttachmentEvent {
   messageId: string;
   senderId: string;
   kind: AttachmentKind;
+  /**
+   * Where the pictures can be fetched, when the attachment is pictures. The
+   * addresses are signed and short-lived: they are passed on, never logged.
+   */
+  urls?: string[];
   /** True when the attachment was sent as a reply to one of the account's Stories. */
   isStoryReply?: boolean;
 }
@@ -295,11 +300,20 @@ export function parseAttachmentEvents(
       if (!kind || !messageId || !senderId || !accountId) continue;
       if (senderId === accountId) continue;
 
+      const urls =
+        kind === "image"
+          ? (message.attachments ?? [])
+              .filter((a) => a.type === "image")
+              .map((a) => a.payload?.url)
+              .filter((url): url is string => typeof url === "string" && url.length > 0)
+          : [];
+
       events.push({
         instagramAccountId: accountId,
         messageId,
         senderId,
         kind,
+        ...(urls.length > 0 ? { urls } : {}),
         ...(message.reply_to?.story ? { isStoryReply: true } : {}),
       });
     }
