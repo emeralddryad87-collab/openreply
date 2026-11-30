@@ -340,7 +340,7 @@ export function asksForHuman(text: string): boolean {
 const YES = new Set(
   [
     "要", "要的", "要啊", "想", "想要", "好", "好的", "好啊", "好喔", "好哦", "是", "是的",
-    "對", "对", "對啊", "对啊", "嗯", "嗯嗯", "恩", "可以", "麻煩", "麻烦", "麻煩了", "麻烦了",
+    "對", "对", "對啊", "对啊", "係", "系", "嗯", "嗯嗯", "恩", "可以", "麻煩", "麻烦", "麻煩了", "麻烦了",
     "麻煩你", "麻烦你", "麻煩你了", "麻烦你了", "需要", "有需要", "本人", "真人", "找本人",
     "要找本人", "我要找本人", "想找本人", "我想找本人", "找真人", "要找真人", "我要找真人",
     "請他回我", "请他回我", "yes", "yeah", "yep", "yup", "ok", "okay", "sure", "please", "plz",
@@ -351,7 +351,7 @@ const NO = new Set(
   [
     "不用", "不用了", "不需要", "不需要了", "不必", "不必了", "不要", "不要了", "不了",
     "沒關係", "没关系", "沒事", "没事", "先不用", "不用麻煩", "不用麻烦", "算了",
-    "no", "nope", "nah",
+    "不是", "不是的", "唔係", "唔系", "no", "nope", "nah",
   ].map(normalize)
 );
 
@@ -374,17 +374,50 @@ function answerForms(text: string): string[] {
   return [...forms].filter(Boolean);
 }
 
+const THANKS_SET = new Set(THANKS_TOKENS);
+
+type PieceKind = "yes" | "no" | "thanks" | "other";
+
+/**
+ * What each piece of an answer given in several pieces says. People answer
+ * "好的。麻烦你了" and send "谢谢你" right after it: three pieces, two that say
+ * yes and one that says thanks. (On 2026-11-30 exactly that was not read as a
+ * yes, and the tutorial the person had said yes to was never sent.) Null when
+ * the answer is one piece: the whole-message forms have settled that.
+ */
+function answerPieces(text: string): PieceKind[] | null {
+  const pieces = (text ?? "")
+    .split(/[\s,，。.!！~～、;；]+/u)
+    .map(answerForms)
+    .filter((forms) => forms.length > 0);
+  if (pieces.length < 2) return null;
+  return pieces.map((forms) => {
+    if (forms.some((form) => YES.has(form))) return "yes";
+    if (forms.some((form) => NO.has(form))) return "no";
+    if (forms.some((form) => THANKS_SET.has(form))) return "thanks";
+    return "other";
+  });
+}
+
+/** Every piece says `kind` or thanks, and at least one says `kind`. */
+const allSay = (pieces: PieceKind[] | null, kind: "yes" | "no") =>
+  pieces !== null &&
+  pieces.includes(kind) &&
+  pieces.every((piece) => piece === kind || piece === "thanks");
+
 /** A plain "yes" — only meaningful right after the sender was asked something. */
 export function answersYes(text: string): boolean {
   if (/[?？]/.test(text ?? "")) return false;
-  return answerForms(text).some((form) => YES.has(form));
+  if (answerForms(text).some((form) => YES.has(form))) return true;
+  return allSay(answerPieces(text), "yes");
 }
 
 /** A plain "no" — only meaningful right after the sender was asked something. */
 export function answersNo(text: string): boolean {
   if (/[?？]/.test(text ?? "")) return false;
   const forms = answerForms(text);
-  return forms.some((form) => NO.has(form)) && !forms.some((form) => YES.has(form));
+  if (forms.some((form) => YES.has(form))) return false;
+  return forms.some((form) => NO.has(form)) || allSay(answerPieces(text), "no");
 }
 
 // ─── The other side's own auto-reply ──────────────────────────────────────────

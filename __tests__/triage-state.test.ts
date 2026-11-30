@@ -51,6 +51,7 @@ import {
   releaseResend,
   saveAttachmentUrls,
   clearAskedHuman,
+  clearAskedRegion,
   clearOffered,
   getOffered,
   markOffered,
@@ -64,12 +65,14 @@ import {
   saveEditPrompt,
   saveNoticeThread,
   markAskedHuman,
+  markAskedRegion,
   markBotActivity,
   markHandoff,
   ownerRepliedRecently,
   recordEcho,
   recordWorkerCapabilities,
   wasAskedHuman,
+  wasAskedRegion,
 } from "@/lib/triage/state";
 
 const MINUTE = 60 * 1000;
@@ -150,6 +153,34 @@ describe("the 'do you want the owner?' question", () => {
     await markAskedHuman("ig_1", "user_1");
     await clearAskedHuman("ig_1", "user_1");
     expect(await wasAskedHuman("ig_1", "user_1")).toBe(false);
+  });
+});
+
+describe("the 'are you in Hong Kong?' question", () => {
+  it("stays open for half a day, per conversation", async () => {
+    expect(await wasAskedRegion("ig_1", "user_1")).toBe(false);
+    await markAskedRegion("ig_1", "user_1");
+    expect(await wasAskedRegion("ig_1", "user_1")).toBe(true);
+    expect(await wasAskedRegion("ig_1", "user_2")).toBe(false);
+    expect(await wasAskedRegion("ig_2", "user_1")).toBe(false);
+    vi.advanceTimersByTime(11 * HOUR);
+    expect(await wasAskedRegion("ig_1", "user_1")).toBe(true);
+    vi.advanceTimersByTime(2 * HOUR);
+    expect(await wasAskedRegion("ig_1", "user_1")).toBe(false);
+  });
+
+  it("closes as soon as it is answered", async () => {
+    await markAskedRegion("ig_1", "user_1");
+    await clearAskedRegion("ig_1", "user_1");
+    expect(await wasAskedRegion("ig_1", "user_1")).toBe(false);
+  });
+
+  it("is a different question from 'do you want the owner?'", async () => {
+    await markAskedRegion("ig_1", "user_1");
+    expect(await wasAskedHuman("ig_1", "user_1")).toBe(false);
+    await markAskedHuman("ig_1", "user_1");
+    await clearAskedRegion("ig_1", "user_1");
+    expect(await wasAskedHuman("ig_1", "user_1")).toBe(true);
   });
 });
 

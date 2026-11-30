@@ -47,6 +47,13 @@ export const CANNED_REPLIES = {
   // show the buttons the campaign's own follow prompt relies on. Typing the
   // word back is what a tap on that button was.
   follow_first: "麻煩你先追蹤我～追蹤好了打「已追蹤」給我，我就把連結傳給你",
+  // Asked of someone whose link will not open. The pages are on claude.ai,
+  // which does not open in Hong Kong, so the same link sent again would not
+  // open either: the owner's rule (11-30) is to ask first (see region.ts).
+  ask_region: "請問你人在香港嗎？",
+  // Said to someone in Hong Kong, in front of the address of the Google Docs
+  // copy of their page.
+  docs_link: "這是 Google 文件版，香港也打得開哦～",
 } as const;
 
 // When someone asks whether an AI is replying: always say yes, and ask whether
@@ -65,6 +72,9 @@ export const ASKED_HUMAN_SECONDS = 12 * 60 * 60;
 
 /** How long "shall I send you the link?" stays open for a yes or a no. */
 export const OFFER_SECONDS = 12 * 60 * 60;
+
+/** How long "are you in Hong Kong?" stays open for a yes or a no. */
+export const ASKED_REGION_SECONDS = 12 * 60 * 60;
 
 /**
  * The page offered to someone whose Claude quota keeps running out, by its key
@@ -110,6 +120,26 @@ export function getReplyDelaySeconds(): number {
   if (!/^\d{1,3}$/.test(raw)) return DEFAULT_REPLY_DELAY_SECONDS;
   const n = Number.parseInt(raw, 10);
   return n <= 300 ? n : DEFAULT_REPLY_DELAY_SECONDS;
+}
+
+/**
+ * A picture, a video, a voice note or a file is nearly always followed by the
+ * words that say what it is about, and typing those takes longer than the
+ * wait for a typed message. (2026-11-29: a screenshot and the question under
+ * it came ten seconds apart, and got two answers.) So these wait longer. The
+ * words that follow are answered together with them as soon as their own,
+ * shorter wait is over.
+ */
+export const ATTACHMENT_REPLY_DELAY_SECONDS = 20;
+
+/**
+ * How long this message waits for its answer: longer when it is a picture or
+ * a file. A wait that is switched off stays switched off.
+ */
+export function getReplyDelaySecondsFor(hasAttachment: boolean): number {
+  const typed = getReplyDelaySeconds();
+  if (typed <= 0 || !hasAttachment) return typed;
+  return Math.max(typed, ATTACHMENT_REPLY_DELAY_SECONDS);
 }
 
 /** After someone asks for the owner, send them nothing more for this long. */

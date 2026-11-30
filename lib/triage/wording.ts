@@ -9,7 +9,7 @@ import {
 } from "@/lib/triage/ai";
 import { AI_DISCLOSURE_REPLY, CANNED_REPLIES, HANDOFF_REPLY } from "@/lib/triage/config";
 import { guideBlock } from "@/lib/triage/guide";
-import { cleanReply, hasSimplified } from "@/lib/triage/reply-text";
+import { cleanReply, hasSimplified, promisesLink } from "@/lib/triage/reply-text";
 
 /**
  * The words of a line whose meaning is fixed.
@@ -155,6 +155,8 @@ export function checkLine(kind: LineKind, raw: string): { line: string } | { ref
   if (containsLink(line)) return { refused: "帶了網址" };
   if (DIGIT.test(line)) return { refused: "帶了數字" };
   if (hasSimplified(line)) return { refused: "用了簡體字" };
+  // Only the line that offers a tutorial may speak of sending a link.
+  if (promisesLink(line) && !promisesLink(spec.original)) return { refused: "說了要傳連結" };
   const why = spec.refuse(line);
   return why ? { refused: why } : { line };
 }

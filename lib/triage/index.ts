@@ -3,6 +3,7 @@ import { sendDirectMessage } from "@/lib/meta/client";
 import { decryptToken } from "@/lib/meta/oauth";
 import { POSTBACK_JOB_NAME, getDMQueue } from "@/lib/queue/client";
 import { answerFromPages, isAiConfigured, type Turn } from "@/lib/triage/ai";
+import { readAnswer } from "@/lib/triage/answer";
 import { fetchImages, type FetchedImage } from "@/lib/triage/attachments";
 import {
   answersNo,
@@ -15,6 +16,7 @@ import {
 import { dropPendingDrafts } from "@/lib/triage/draft-store";
 import {
   BATCH_WINDOW_SECONDS,
+  CANNED_REPLIES,
   DISCLOSURE_REPEAT_SECONDS,
   INVITE_REPEAT_SECONDS,
   OPEN_QUESTION_SECONDS,
@@ -25,22 +27,33 @@ import {
   type TriageMode,
 } from "@/lib/triage/config";
 import { notifyOwner, type Handled } from "@/lib/triage/notify";
+import {
+  findDocsLink,
+  namesTheLink,
+  saysInHongKong,
+  saysInMacauOrMainland,
+  saysNotInHongKong,
+  saysWontOpen,
+} from "@/lib/triage/region";
 import { writeReply } from "@/lib/triage/reply";
 import type { NoticeDraft } from "@/lib/triage/state";
 import {
   claimResend,
   clearAskedHuman,
+  clearAskedRegion,
   clearOffered,
   getAttachmentUrls,
   getOffered,
   handedOffRecently,
   markAskedHuman,
+  markAskedRegion,
   markBotActivity,
   markHandoff,
   markOffered,
   ownerRepliedRecently,
   saveAttachmentUrls,
   wasAskedHuman,
+  wasAskedRegion,
 } from "@/lib/triage/state";
 import { loadTutorials } from "@/lib/triage/tutorials";
 import { originalLine, writeLine, type LineKind } from "@/lib/triage/wording";
@@ -54,6 +67,9 @@ import { originalLine, writeLine, type LineKind } from "@/lib/triage/wording";
  *   a bare "ok" / "可以" / 👍                 → the sign-off line as well
  *   "I never got the link" / "no button",    → the link again if they follow,
  *     or "I followed you" typed out            the follow button if they do not
+ *   "my link will not open"                  → "are you in Hong Kong?"; there,
+ *                                              the Google Docs copy of the page;
+ *                                              not there, the link again
  *   "I do not get it" / "it is hard"         → "which step are you stuck on?"
  *   new to AI, asks where to begin           → the where-to-start line
  *   "can I do this on my phone?"             → the use-a-computer line
@@ -85,7 +101,10 @@ import { originalLine, writeLine, type LineKind } from "@/lib/triage/wording";
  * A typed message is answered after a short wait (getReplyDelaySeconds): the
  * worker claims it at once with claimTriage and comes back with resumeTriage.
  * Messages a person sends inside that wait are answered together, once, by the
- * turn of the last one; the earlier ones are marked as merged into it.
+ * turn of the last one; the earlier ones are marked as merged into it. The
+ * same goes for a message that arrives while the model is still reading: the
+ * turn at work gives way, and the newest message's turn reads all of them
+ * (the owner's rule, 11-30: every line is read before anything is answered).
  *
  * The model is shown the earlier turns of the conversation. A sign-off line
  * is never sent while a question of the same person is still waiting for the
@@ -191,6 +210,15 @@ const REASON = {
   followedTold: "對方打字說已經追蹤，已經幫他重傳了：有追蹤的拿到連結，沒追蹤的拿到按鈕那一則",
   merged: "對方接著又傳了新的，跟下一則一起回",
   switchedOff: "處理之前自動分流被關掉了",
+  offerTakenMore: "問過要不要省額度的教學，對方說要，已經傳給他了；他同一則還說了別的，請你看一下",
+  tutorialTakenMore: "你問過要不要這支教學，對方說要，已經傳給他了；他同一則還說了別的，請你看一下",
+  askedRegion: "對方說連結打不開：先問他人是不是在香港（在香港就改傳 Google 文件版，不在就照舊重傳連結）",
+  regionAskedAlready: "問過他人是不是在香港，他還沒回答，又說連結打不開",
+  inHongKong: "對方人在香港、連結打不開：改傳 Google 文件版",
+  notInHongKong: "問過是不是在香港，對方說不是：照舊重傳連結",
+  noDocs: "對方人在香港、連結打不開，可是這一頁還沒有 Google 文件版",
+  elsewhere: "對方說人在澳門或中國大陸、連結打不開：那邊的事只有你本人回",
+  docsSent: "對方人在香港、連結打不開，已經把 Google 文件版傳給他了",
 } as const;
 
 // How a picture or file is shown in the log and in the notice to the owner.
@@ -214,6 +242,7 @@ const KIND_OF_LABEL = new Map<string, AttachmentKind>(
 const DID = {
   resent: "已用純文字重傳他那支的連結（還沒追蹤的話，是先請他追蹤）",
   tutorialSent: "已把那支教學傳給他（還沒追蹤的話，是先請他追蹤）",
+  docsSent: "已把那一頁的 Google 文件版連結傳給他",
 } as const;
 
 // Kinds whose reply is a courtesy. Going without one costs nothing, so when
@@ -251,6 +280,9 @@ const ASKS_SOMETHING = /[?？嗎吗]|請問|请问|怎麼|怎么|為什麼|为�
 const TAKES_OFFER = /傳給我|传给我|發給我|发给我|寄給我|給我|给我|我要|想要|send/i;
 const NEGATES = /不|別|别|沒|没|免了|no\b|don'?t/i;
 const OFFER_ANSWER_MAX_CHARS = 16;
+// A model reads an answer the lists do not settle (answer.ts). A message
+// longer than this is more than an answer, and is left to the other steps.
+const ANSWER_READ_MAX_CHARS = 120;
 
 const isShort = (text: string) => text.trim().length <= SHORT_MESSAGE_MAX_CHARS;
 
@@ -270,6 +302,8 @@ function isUniqueViolation(error: unknown): boolean {
 
 type PriorLog = {
   commenterName: string | null;
+  /** "reveal:<user id>" on the row that records the link itself being sent. */
+  commentId?: string | null;
   automation: {
     id: string;
     isActive: boolean;
@@ -306,6 +340,13 @@ interface Claimed {
   imageUrls: string[];
   /** Earlier log rows answered together with this one. */
   batchIds: string[];
+  /**
+   * Whether the turn may give way to a newer message from the same person.
+   * Only a message that waited its turn can: a newer one then has a turn of
+   * its own coming, which reads this one too. Handled on the spot, nothing
+   * would come back for it.
+   */
+  canYield: boolean;
 }
 
 /** Handle the message now: claim it and act on it in one go. */
@@ -378,6 +419,7 @@ async function prepare(
     take: 3,
     select: {
       commenterName: true,
+      commentId: true,
       automation: {
         select: {
           id: true,
@@ -455,6 +497,7 @@ async function claimMessage(input: TriageInput): Promise<Claimed | null> {
       attachmentKinds: input.attachmentKind ? [input.attachmentKind] : [],
       imageUrls,
       batchIds: [],
+      canYield: false,
     };
   } catch (error) {
     if (isUniqueViolation(error)) return null;
@@ -525,13 +568,11 @@ async function resume(logId: string): Promise<TriageOutcome | null> {
   const last = typed[typed.length - 1];
   if (!last) return { category: "auto_reply", action: "IGNORED", replyText: null };
 
+  // The earlier ones are answered by this turn. They are marked as merged
+  // when the turn is over (see `record`), not now: until then they are still
+  // waiting, so that a turn which gives way to a newer message leaves every
+  // one of them for that message's turn to read.
   const merged = typed.slice(0, -1);
-  if (merged.length > 0) {
-    await prisma.triageLog.updateMany({
-      where: stillWaiting(merged.map((w) => w.id)),
-      data: { category: "merged", action: "MERGED", reason: REASON.merged },
-    });
-  }
 
   // Pictures and files sent along with the words are part of the same turn.
   const kindOf = (w: { messageText: string }) => KIND_OF_LABEL.get(w.messageText.trim());
@@ -554,12 +595,13 @@ async function resume(logId: string): Promise<TriageOutcome | null> {
     attachmentKinds: typed.flatMap((w) => kindOf(w) ?? []),
     imageUrls,
     batchIds: merged.map((w) => w.id),
+    canYield: true,
   });
 }
 
 async function handle(claimed: Claimed): Promise<TriageOutcome> {
   const { prepared, senderId, logId, claimedAt, messageText, shownText, batchIds } = claimed;
-  const { attachmentKinds, imageUrls } = claimed;
+  const { attachmentKinds, imageUrls, canYield } = claimed;
   const hasAttachment = attachmentKinds.length > 0;
   const { account, mode, priorLogs, senderName, asked } = prepared;
   /** The rows that make up the message being handled: never "earlier turns". */
@@ -570,6 +612,14 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
     action: TriageAction,
     extra: { replyText?: string | null; pageKey?: string | null; reason?: string | null } = {}
   ): Promise<TriageOutcome> => {
+    // The earlier messages answered here go first: once this turn's own row
+    // is written, nothing of the turn may still look as if it were waiting.
+    if (batchIds.length > 0) {
+      await prisma.triageLog.updateMany({
+        where: { id: { in: batchIds }, action: "PENDING" },
+        data: { category: "merged", action: "MERGED", reason: REASON.merged },
+      });
+    }
     await prisma.triageLog.update({
       where: { id: logId },
       data: {
@@ -582,6 +632,41 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
     });
     return { category, action, replyText: extra.replyText ?? null };
   };
+
+  // People say one thing in several messages. The wait before a turn catches
+  // the ones sent quickly; this catches the ones sent while the model was
+  // still reading. A turn that finds the person has written again gives way:
+  // it sends nothing, records nothing, and leaves its messages waiting, so
+  // that the turn of the newest message reads all of them and answers once
+  // (the owner's rule, 11-30). It is asked right after each slow step, before
+  // anything is done about what that step found. A turn that has already told
+  // the owner or changed what the conversation remembers finishes what it began.
+  let committed = false;
+  const overtaken = async (): Promise<boolean> => {
+    if (!canYield || committed) return false;
+    try {
+      const [own, newer] = await Promise.all([
+        prisma.triageLog.findUnique({ where: { id: logId }, select: { action: true } }),
+        prisma.triageLog.findFirst({
+          where: {
+            instagramAccountId: account.id,
+            senderId,
+            action: "PENDING",
+            id: { notIn: ownRows },
+            createdAt: { gte: claimedAt },
+          },
+          select: { id: true },
+        }),
+      ]);
+      // A newer turn has taken this message already, or is about to.
+      return (own != null && own.action !== "PENDING") || newer != null;
+    } catch (error) {
+      console.error("[Triage] Could not tell whether the person wrote again:", error);
+      return false;
+    }
+  };
+  /** What a turn that gave way reports. Nothing was written: see `overtaken`. */
+  const GAVE_WAY: TriageOutcome = { category: "merged", action: "MERGED", replyText: null };
 
   // Tell the owner. A person's messages are stacked into one notice, and the
   // phone rings at most once per person inside the cooldown (see notify.ts);
@@ -715,10 +800,11 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
   // pleasantry would be passed over in silence, these are not.
   const pleasantry = canned !== null && canned !== "missing_link" && canned !== "followed";
 
-  const [ownerActive, handedOff, askedHuman] = await Promise.all([
+  const [ownerActive, handedOff, askedHuman, askedRegion] = await Promise.all([
     ownerRepliedRecently(account.instagramId, senderId),
     handedOffRecently(account.instagramId, senderId),
     wasAskedHuman(account.instagramId, senderId),
+    wasAskedRegion(account.instagramId, senderId),
   ]);
 
   // The conversation is the owner's — they replied by hand, or the sender
@@ -806,6 +892,7 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
       history: await loadHistory(),
       asked,
     });
+    if (await overtaken()) return GAVE_WAY;
     const note = written.refused
       ? `AI 寫的句子不能用（${written.refused}），發的是原句`
       : null;
@@ -841,6 +928,29 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
     return record(category, "ESCALATED", { reason: reason ?? REASON.repeated });
   };
 
+  // A question handed to the owner stops waiting once something has been
+  // said to the person after it: a later message of theirs was answered, so
+  // a sign-off is no longer a non sequitur. (On 2026-11-29 a thank-you got
+  // nothing because the same question had been handed over twice before it
+  // was answered.) When that cannot be told, the question is still waiting.
+  const answeredSince = async (handedToOwner: object): Promise<boolean> => {
+    const newest = await prisma.triageLog.findFirst({
+      where: handedToOwner,
+      orderBy: { createdAt: "desc" },
+      select: { createdAt: true },
+    });
+    if (!newest?.createdAt) return false;
+    const said = await prisma.triageLog.count({
+      where: {
+        instagramAccountId: account.id,
+        senderId,
+        action: { in: [...SAID] },
+        createdAt: { gt: newest.createdAt },
+      },
+    });
+    return said > 0;
+  };
+
   // A sign-off, a thanks or an "ok". Two things make such a line a non
   // sequitur, and both are checked here. Under a question this person is
   // still waiting on the owner for, "feel free to ask" answers nothing, so
@@ -850,16 +960,15 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
     kind: "no_problem" | "thanks" | "ack",
     reason: string | null = null
   ): Promise<TriageOutcome> => {
-    const waitingOnOwner = await prisma.triageLog.count({
-      where: {
-        instagramAccountId: account.id,
-        senderId,
-        action: "ESCALATED",
-        id: { notIn: ownRows },
-        createdAt: { gte: new Date(Date.now() - OPEN_QUESTION_SECONDS * 1000) },
-      },
-    });
-    if (waitingOnOwner > 0) {
+    const handedToOwner = {
+      instagramAccountId: account.id,
+      senderId,
+      action: "ESCALATED",
+      id: { notIn: ownRows },
+      createdAt: { gte: new Date(Date.now() - OPEN_QUESTION_SECONDS * 1000) },
+    };
+    const waitingOnOwner = await prisma.triageLog.count({ where: handedToOwner });
+    if (waitingOnOwner > 0 && !(await answeredSince(handedToOwner))) {
       return record(kind, "IGNORED", { reason: REASON.openQuestion });
     }
     if (kind !== "thanks") return sayOnce(kind, "no_problem", reason);
@@ -906,6 +1015,8 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
   // for the same person a minute ago, and from here on the conversation is
   // the owner's.
   const handOff = async (reason: string): Promise<TriageOutcome> => {
+    // From here the owner has been told: the turn finishes (see `overtaken`).
+    committed = true;
     await tellOwner(reason, { ring: true });
     if (mode !== "dry_run") {
       await markHandoff(account.instagramId, senderId);
@@ -983,6 +1094,74 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
     return outcome;
   };
 
+  // Someone in Hong Kong whose link will not open: the Google Docs copy of
+  // their page (see region.ts). It goes only to someone the link itself was
+  // sent to, so that it is no way around the campaign's follow check; anyone
+  // else gets the campaign's own message again, which makes that check. A
+  // page with no Docs copy yet is the owner's to answer.
+  const sendDocs = async (reason: string, seen: string | null = null): Promise<TriageOutcome> => {
+    // The campaign whose link was sent to them last: that is the link that
+    // will not open. One campaign can hand out a tutorial in two languages,
+    // and the copy of either page will do. The copy of an older campaign's
+    // page will not: it is a different tutorial.
+    const latest = priorLogs.find((log) => (log.commentId ?? "").startsWith("reveal:"));
+    const links = new Set(latest?.automation.trackedLinks.map((link) => link.destinationUrl));
+    const pages = (await loadPages()).filter((page) => page.url !== null && links.has(page.url));
+    if (pages.length === 0) return resendLink("missing_link", reason, seen);
+    for (const page of pages) {
+      const docs = await findDocsLink(account.id, page.key);
+      if (!docs) continue;
+      const outcome = await deliver("missing_link", `${CANNED_REPLIES.docs_link}\n${docs}`, {
+        pageKey: page.key,
+        reason,
+      });
+      if (outcome.action === "REPLIED") {
+        await tellOwner(REASON.docsSent, { seen, handled: { kind: "did", text: DID.docsSent } });
+      }
+      return outcome;
+    }
+    return escalate("missing_link", REASON.noDocs, { seen });
+  };
+
+  // "My link will not open." The owner's rule (11-30): ask whether they are
+  // in Hong Kong before anything is sent. Not asked of someone who has said
+  // where they are, and not asked twice in a day.
+  const linkWontOpen = async (reason: string, seen: string | null = null): Promise<TriageOutcome> => {
+    const theirWords = [
+      messageText,
+      ...(await loadHistory()).filter((turn) => turn.from === "them").map((turn) => turn.text),
+    ].join("\n");
+    if (saysInMacauOrMainland(theirWords)) {
+      return escalate("missing_link", REASON.elsewhere, { seen });
+    }
+    if (saysNotInHongKong(theirWords)) return resendLink("missing_link", reason, seen);
+    if (saysInHongKong(theirWords)) return sendDocs(REASON.inHongKong, seen);
+    // Asked, and this is not an answer: the owner looks.
+    if (askedRegion) return escalate("missing_link", REASON.regionAskedAlready, { seen });
+    if ((await saidToday(["ask_region"])) > 0) return resendLink("missing_link", reason, seen);
+    const outcome = await deliver("ask_region", CANNED_REPLIES.ask_region, {
+      reason: REASON.askedRegion,
+    });
+    if (outcome.action === "REPLIED") {
+      await markAskedRegion(account.instagramId, senderId);
+      // The newest question is the one a plain "yes" answers.
+      await clearAskedHuman(account.instagramId, senderId);
+      await tellOwner(REASON.askedRegion, {
+        seen,
+        handled: { kind: "auto", text: CANNED_REPLIES.ask_region },
+      });
+    }
+    return outcome;
+  };
+
+  // "I cannot get my link" is two things. It never came, or there is no
+  // button: sending it again as text settles that. It will not open: sending
+  // it again settles nothing for someone in Hong Kong.
+  const cannotGetLink = (reason: string, seen: string | null = null): Promise<TriageOutcome> =>
+    saysWontOpen(messageText)
+      ? linkWontOpen(reason, seen)
+      : resendLink("missing_link", reason, seen);
+
   // The running campaign that delivers a tutorial page, if there is one.
   const findCampaignForPage = async (key: string): Promise<string | null> => {
     const page = await prisma.triagePage.findFirst({
@@ -1017,10 +1196,20 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
     if (outcome.action === "REPLIED") {
       await markOffered(account.instagramId, senderId, "quota");
       // The offer is now the open question: a "yes" takes it, and is no
-      // longer read as wanting the owner in person.
+      // longer read as wanting the owner in person, or as "in Hong Kong".
       await clearAskedHuman(account.instagramId, senderId);
+      await clearAskedRegion(account.instagramId, senderId);
     }
     return outcome;
+  };
+
+  // The question an open offer asked, for the model that reads the answer.
+  const offerQuestion = async (offered: string): Promise<string> => {
+    if (offered === "quota") return CANNED_REPLIES.quota_offer;
+    const title = (await loadTutorials(account.id)).find((t) => t.key === offered)?.title;
+    return title
+      ? `我有做過「${title}」的教學哦，要的話我把連結傳給你～`
+      : "我有做過這個主題的教學哦，要的話我把連結傳給你～";
   };
 
   // What the page does not answer. The model answers it itself, in the
@@ -1058,11 +1247,12 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
     } catch (error) {
       console.error("[Triage] Could not write a reply:", error);
     }
+    if (await overtaken()) return GAVE_WAY;
     if (!written) return escalate(category, reason);
 
     const seen = written.seen || null;
     const why = written.why || reason;
-    if (written.resend) return resendLink("missing_link", why, seen);
+    if (written.resend) return cannotGetLink(why, seen);
     if (written.owner) return escalate(category, why, { seen });
     if (written.hold) {
       return escalate(category, `${why}｜${written.hold}`, {
@@ -1078,9 +1268,10 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
     if (outcome.action === "REPLIED") {
       if (written.offeredKey) {
         // The offer is the open question now: a "yes" takes it, and is no
-        // longer read as wanting the owner in person.
+        // longer read as wanting the owner in person, or as "in Hong Kong".
         await markOffered(account.instagramId, senderId, written.offeredKey);
         await clearAskedHuman(account.instagramId, senderId);
+        await clearAskedRegion(account.instagramId, senderId);
       }
       await tellOwner(why, { seen, handled: { kind: "auto", text: written.reply } });
     } else if (outcome.action === "FAILED") {
@@ -1116,25 +1307,83 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
     }
   }
 
+  // Whether a model may be asked to read an answer the lists of ways to say
+  // yes and no do not settle (see answer.ts).
+  const canReadAnswer =
+    (mode === "full" || mode === "dry_run") &&
+    isAiConfigured() &&
+    messageText.trim().length <= ANSWER_READ_MAX_CHARS;
+
+  // We asked "are you in Hong Kong?", because their link would not open
+  // (see region.ts). There: the Google Docs copy of their page. Not there:
+  // the link again, as before. Anything else leaves the question open, and
+  // the message is handled like any other.
+  if (askedRegion) {
+    // Macau, mainland China: answered, and neither a yes nor a no. His.
+    if (saysInMacauOrMainland(messageText)) {
+      await clearAskedRegion(account.instagramId, senderId);
+      return escalate("missing_link", REASON.elsewhere);
+    }
+    let answer: "yes" | "no" | "other" = saysNotInHongKong(messageText)
+      ? "no"
+      : saysInHongKong(messageText) || answersYes(messageText)
+        ? "yes"
+        : answersNo(messageText)
+          ? "no"
+          : "other";
+    if (answer === "other" && canReadAnswer) {
+      const read = await readAnswer({
+        question: CANNED_REPLIES.ask_region,
+        message: messageText,
+        history: await loadHistory(),
+      });
+      if (await overtaken()) return GAVE_WAY;
+      answer = read.answer;
+    }
+    if (answer !== "other") {
+      await clearAskedRegion(account.instagramId, senderId);
+      return answer === "yes"
+        ? sendDocs(REASON.inHongKong)
+        : resendLink("missing_link", REASON.notInHongKong);
+    }
+  }
+
   // A tutorial was offered: the quota one, or one of the owner's that fits
-  // what the person asked about. A plain yes takes it — and so does "I
-  // followed" from someone who was asked to follow first. A plain no closes
-  // the offer and the message is handled like any other.
+  // what the person asked about. A yes takes it — and so does "I followed"
+  // from someone who was asked to follow first. A no closes the offer and the
+  // message is handled like any other. The lists settle the plain answers;
+  // the model reads the rest, because no list holds every way of saying yes:
+  // on 2026-11-30 "好的。麻烦你了" was not on it, nothing was sent, and the
+  // reply that went out instead said the link was coming.
   const offered = await getOffered(account.instagramId, senderId);
   if (offered) {
-    const takesIt =
+    let takesIt =
       canned === "followed" ||
       answersYes(messageText) ||
       (messageText.trim().length <= OFFER_ANSWER_MAX_CHARS &&
         !/[?？]/.test(messageText) &&
         !NEGATES.test(messageText) &&
         TAKES_OFFER.test(messageText));
+    let declines = !takesIt && answersNo(messageText);
+    // Whether the same message says something else that still needs a reply.
+    let more = false;
+    if (!takesIt && !declines && canReadAnswer) {
+      const read = await readAnswer({
+        question: await offerQuestion(offered),
+        message: messageText,
+        history: await loadHistory(),
+      });
+      if (await overtaken()) return GAVE_WAY;
+      takesIt = read.answer === "yes";
+      declines = read.answer === "no";
+      more = read.more;
+    }
     if (takesIt) {
       await clearOffered(account.instagramId, senderId);
       if (offered === "quota") {
         const campaignId = await findCampaignForPage(QUOTA_TUTORIAL_PAGE_KEY);
         if (!campaignId) return escalate("quota", REASON.noCampaign);
-        return sendCampaign(
+        const outcome = await sendCampaign(
           "quota",
           campaignId,
           TUTORIAL_MARK,
@@ -1142,6 +1391,9 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
           null,
           "quota"
         );
+        // The rest of what they wrote is the owner's to answer.
+        if (more && outcome.action === "REPLIED") await notify(REASON.offerTakenMore);
+        return outcome;
       }
       const campaignId = await findCampaignForPage(offered);
       if (!campaignId) return escalate("tutorial", REASON.noCampaign);
@@ -1153,13 +1405,19 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
         offered,
         offered
       );
-      // The owner asked to hear about everything to do with tutorials.
+      // The owner asked to hear about everything to do with tutorials. When
+      // the message says more than yes, the rest is his to answer.
       if (outcome.action === "REPLIED") {
-        await tellOwner(REASON.tutorialTaken, { handled: { kind: "did", text: DID.tutorialSent } });
+        if (more) await notify(REASON.tutorialTakenMore);
+        else {
+          await tellOwner(REASON.tutorialTaken, {
+            handled: { kind: "did", text: DID.tutorialSent },
+          });
+        }
       }
       return outcome;
     }
-    if (answersNo(messageText)) await clearOffered(account.instagramId, senderId);
+    if (declines) await clearOffered(account.instagramId, senderId);
   }
 
   if (asksIfAutomated(messageText)) {
@@ -1171,6 +1429,17 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
   }
   if (asksForHuman(messageText)) return handOff(REASON.wantsHuman);
 
+  // Said outright, in a few words: in Hong Kong, and the link will not open.
+  // No model is needed to send the copy that does.
+  if (
+    !canned &&
+    isShort(messageText) &&
+    saysWontOpen(messageText) &&
+    namesTheLink(messageText) &&
+    saysInHongKong(messageText)
+  ) {
+    return sendDocs(REASON.inHongKong);
+  }
   if (canned === "missing_link") return resendLink("missing_link", REASON.missingLink);
   // Someone who types that they followed is waiting for the link the button
   // would have sent: the owner's rule (11-25) is to send it, not to explain
@@ -1199,6 +1468,7 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
           asked,
           history
         );
+        if (await overtaken()) return GAVE_WAY;
         // For everything but an answer the model only picks the kind; the
         // text that goes out is ours.
         switch (verdict.category) {
@@ -1208,7 +1478,7 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
               reason: verdict.reason,
             });
           case "missing_link":
-            return resendLink("missing_link", verdict.reason || REASON.missingLink);
+            return cannotGetLink(verdict.reason || REASON.missingLink);
           case "quota":
             return offerTutorial(verdict.reason);
           case "tutorial":
@@ -1242,7 +1512,9 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
               const outcome = await disclose(verdict.reason || REASON.askedIfAi);
               // "Are you an AI? And teach me to edit video": the honest answer
               // goes out either way, and the owner hears about the rest.
-              if (verdict.more) await notify(verdict.reason || REASON.askedIfAi);
+              if (verdict.more && outcome.action !== "MERGED") {
+                await notify(verdict.reason || REASON.askedIfAi);
+              }
               return outcome;
             }
             // Asked again a moment later, and nothing else: it has been answered.

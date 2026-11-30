@@ -3,7 +3,7 @@ import { askClaude } from "@/lib/triage/claude";
 import { getAiConfig } from "@/lib/triage/config";
 import { askGroq } from "@/lib/triage/groq";
 import { GUIDE_AS_PAGE, guideBlock } from "@/lib/triage/guide";
-import { cleanReply } from "@/lib/triage/reply-text";
+import { cleanReply, promisesLink } from "@/lib/triage/reply-text";
 
 /**
  * The model step of DM triage: given one inbound message, the page(s) the
@@ -94,6 +94,7 @@ const REASON = {
   cannotSee: "現在用的 AI 看不了圖片",
   noPage: "找不到這個人領過的頁面內容",
   foreignLink: "AI 的回答帶了頁面上沒有的連結，沒有發出去",
+  promisedLink: "AI 的回答說要把連結傳給他，可是這一步傳不了東西，沒有發出去",
 } as const;
 
 const SYSTEM_PROMPT = `你在幫一位 Instagram 創作者處理私訊。他教大家用 AI 工具把工作自動化；粉絲在貼文留言後會收到一頁教學，然後在私訊裡回話。你要判斷對方這則訊息該怎麼處理，答得出來的就替他寫好回覆。你寫的回覆會直接用他的帳號發出去，所以要像他本人在回，而且不能說錯。
@@ -108,7 +109,7 @@ const SYSTEM_PROMPT = `你在幫一位 Instagram 創作者處理私訊。他教�
 把【對方的訊息】分成下面其中一類：
 
 "page_question"：對方問了一個問題，而且答案可以從【頁面內容】、【回覆指南】的常見問題或【前面的對話】得出來。用推理的沒關係，例如頁面有 Mac 的指令，就代表 Mac 可以用。只有這一類要在 answer 寫回覆。
-"missing_link"：對方說沒收到連結、找不到連結或按鈕、連結不見了要重傳；說我們傳的連結或按鈕在電腦上打不開、看不到、點不了；或是說他已經追蹤了、在等連結。對方說的是教學裡的檔案、外掛或程式打不開、不能用，不算這一類。
+"missing_link"：對方說沒收到連結、找不到連結或按鈕、連結不見了要重傳；說我們傳的連結、頁面或按鈕打不開、看不到、點不了（對方說人在香港而連結打不開，也算這一類）；或是說他已經追蹤了、在等連結。對方說的是教學裡的檔案、外掛或程式打不開、不能用，不算這一類。
 "quota"：對方在說 Claude 的額度或 token 很快用完、常常要等額度恢復，不管是抱怨還是問怎麼辦。對方手上的頁面本身就在教省額度的話不算，用其他類。
 "tutorial"：對方想學某個主題、問創作者有沒有某個主題的教學、請他教，或請他出某個主題的內容；回答「想學什麼」也算。這一類不在這裡寫回覆（answer 留空），下一步會另外回，創作者每一則都會收到通知。對方問的是手上這一頁怎麼做，不算這一類。
 "no_question"：對方表示沒有問題、清楚了、不難、還沒試、之後再試，而且沒有還沒回答的問題。
@@ -440,6 +441,12 @@ export async function answerFromPages(
       answer: null,
       reason: REASON.foreignLink,
     };
+  }
+  // An answer can only be words. One that says a link is on its way would be
+  // a promise nothing keeps: the message goes on to the step that can tell
+  // whose it is.
+  if (verdict.category === "page_question" && promisesLink(verdict.answer)) {
+    return { category: "other", answer: null, reason: REASON.promisedLink };
   }
   return verdict;
 }

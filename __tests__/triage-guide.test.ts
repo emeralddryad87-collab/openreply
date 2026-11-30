@@ -143,8 +143,23 @@ describe("what the model is given of it", () => {
     expect(ownerOnly).not.toContain("問教學的事");
     const situations = sectionOf(REPLY_GUIDE, GUIDE_SECTIONS.situations);
     expect(situations).toContain("對方說沒收到留言的連結");
-    expect(situations).toContain("在電腦上打不開或看不到按鈕");
+    expect(situations).toContain("在電腦上看不到按鈕");
     expect(situations).toContain("純文字");
+  });
+
+  // A link that will not open is not sent again before it is known where the
+  // person is: in Hong Kong they get the Google Docs copy of their page.
+  it("says in his words what he decided on 2026-11-30", () => {
+    const situations = sectionOf(REPLY_GUIDE, GUIDE_SECTIONS.situations);
+    expect(situations).toContain("對方說連結打不開、開不到、點不進去");
+    expect(situations).toContain("也先不重傳");
+    expect(situations).toContain(`「${CANNED_REPLIES.ask_region}」`);
+    expect(situations).toContain(`「${CANNED_REPLIES.docs_link}」`);
+    expect(situations).toContain("他說人在澳門、中國大陸 → 交給我");
+    const ownerOnly = sectionOf(REPLY_GUIDE, GUIDE_SECTIONS.ownerOnly);
+    expect(ownerOnly).toContain("不要教對方翻牆或換地區");
+    expect(ownerOnly).toContain("人在香港、只是說連結打不開的不算這一條");
+    expect(REPLY_GUIDE_SOURCE).toContain("2026-11-30 我的決定");
   });
 });
 

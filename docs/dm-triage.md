@@ -7,14 +7,15 @@ Handles the inbound DMs that no campaign keyword claimed.
 | "no questions", "all clear", "got it" (沒問題, 都很清楚, 都理解, 了解, …) | a sign-off line. The owner's own: 好的哦，如果有任何問題都歡迎來問我~ |
 | "thanks" (謝謝, thanks, …) | a thanks line. The owner's own: 不用客氣~ 有問題都可以問我 — or just 不用客氣~ when a line that already invited questions went out in the last ten minutes |
 | a campaign keyword, or a plain request for it (PDF, 外掛, 請問外掛呢？) | answered by that campaign itself — follow gate, link button and follow-up — as if they had commented it. Once a day per person; a second ask goes to the owner. "外掛打不開" is not a request and goes to the owner too. |
-| "I never got the link", "there is no button", "I cannot open it on my computer" (沒收到, 沒有按鈕, 找不到連結, 電腦看不到連結, …), or "I followed you" typed instead of tapping the button (已追蹤, 您好! 我已追蹤, …) | the link of their latest running campaign is sent again, as plain text. A confirmed follower gets the link; anyone else is asked, in text, to follow and to type 已追蹤, which then gets it. Once a day per person and campaign; a second time goes to the owner. The owner is told of every re-send (his rule, 11-26). |
+| "I never got the link", "there is no button", "I cannot see it on my computer" (沒收到, 沒有按鈕, 找不到連結, 電腦看不到連結, …), or "I followed you" typed instead of tapping the button (已追蹤, 您好! 我已追蹤, …) | the link of their latest running campaign is sent again, as plain text. A confirmed follower gets the link; anyone else is asked, in text, to follow and to type 已追蹤, which then gets it. Once a day per person and campaign; a second time goes to the owner. The owner is told of every re-send (his rule, 11-26). |
+| "my link will not open" (連結打不開, 開不到, 點不進去, can't open it) | asked first whether they are in Hong Kong. The owner's own: 請問你人在香港嗎？ There (or said so already): the Google Docs copy of their page, behind 這是 Google 文件版，香港也打得開哦～ Not there: the link again, as in the row above. Macau, mainland China, or a page with no Docs copy yet: the owner is notified. See "A link that will not open" (his rule, 11-30). |
 | a bare acknowledgement (可以, 好的, ok, 👍) | the same sign-off line: it is nearly always the answer to "does that make sense?" |
 | "not hard", "will try later" (不會, 還好, 等下才試試, 還沒試) | the same sign-off line |
 | "I do not get it", "it is hard" (不知道如何使用, 看不懂, 覺得難), with no word about which part | asked which step, and for a screenshot. The owner's own: 請問你是哪一步卡住了呢？可以截圖給我看嘛？ Still stuck after that: the owner is notified. |
 | new to AI tools and asks where to begin | told where to start. The owner's own: 你可以先想一下你現在目前遇到最麻煩可是又最繁雜的手頭工作… |
 | asks whether it can be done on a phone | told it takes a computer. The owner's own: 這個要用電腦才能做哦，手機目前沒辦法～ |
 | their Claude quota keeps running out | an offer: 我有做過省額度的教學哦，如果要的話我可以把連結傳給你～ A yes sends the campaign of the quota tutorial (`QUOTA_TUTORIAL_PAGE_KEY`), with the same follow check as above. Not offered to someone who already holds that page, or when its campaign is not running: the owner is notified instead. |
-| wants to learn a topic, asks whether there is a tutorial on one, asks to be taught (可以教我影片剪輯嗎, 可以出一集教 Gemini 嗎) | the model is given the list of tutorials the owner can send right now and offers the one that fits (我有做過剪片的教學哦，要的話我把連結傳給你～). It never claims a tutorial that is not on the list and never recommends a tool he has not taught. The person's "yes" sends them that tutorial through its campaign. The owner is told of every one of these (his rule, 11-26). |
+| wants to learn a topic, asks whether there is a tutorial on one, asks to be taught (可以教我影片剪輯嗎, 可以出一集教 Gemini 嗎) | the model is given the list of tutorials the owner can send right now and offers the one that fits (我有做過剪片的教學哦，要的話我把連結傳給你～). It never claims a tutorial that is not on the list and never recommends a tool he has not taught. The person's "yes" sends them that tutorial through its campaign, however the yes is said: a list settles the plain ones, and the model reads the rest (see "A yes, however it is said"). The owner is told of every one of these (his rule, 11-26). |
 | a picture | the model looks at it — a screenshot of what went wrong is usually the whole question — and the message is answered like any other the page does not settle. The notice says what the picture showed. Sent with a line of text, the two are answered as one. |
 | a video, a voice note or a file | no reply; the owner is notified (the model cannot open these) |
 | the other account's own auto-reply (an away message, a bot menu, "此為系統自動訊息") | nothing: no reply and no notice. It is still written to the log. |
@@ -78,12 +79,28 @@ and comes back after `TRIAGE_REPLY_DELAY_SECONDS` (default 5; 0 answers at
 once). Messages the same person sends inside that wait are answered together,
 once, by the turn of the last one: the earlier rows are logged as `MERGED`, and
 the model reads all of it as one message, a line each. The other account's
-away message, if one lands in between, is set aside on its own. Pictures are
-not held back (nothing is sent for them, and the owner should hear at once),
-nor are button taps or the first DM after a comment. The wait is also the
-window for answering together: at 5 seconds only messages sent in quick
-succession are merged, and a longer wait merges more at the price of a slower
-reply.
+away message, if one lands in between, is set aside on its own. Button taps
+and the first DM after a comment are not held back.
+
+A picture, a video, a voice note or a file waits longer, twenty seconds
+(`ATTACHMENT_REPLY_DELAY_SECONDS`): the words about it are still being typed.
+Those words are answered together with it as soon as their own, shorter wait
+is over. (11-29: a screenshot and the question under it came ten seconds
+apart, and each got an answer.)
+
+People say one thing in several messages, and five seconds does not catch all
+of them. So a turn also gives way (the owner's rule, 11-30: every line is read
+before anything is answered). Right after each slow step (the model sorting
+the message, writing a line or a reply, reading an answer) the turn looks
+whether the same person has written again. If so it sends nothing, records
+nothing and tells nobody: its messages stay waiting, and the turn of the
+newest message reads all of them and answers once. The earlier rows are
+therefore marked `MERGED` when a turn is over, not when it begins. A turn that
+has already told the owner something finishes what it began, and a message
+handled on the spot (wait switched off) never gives way, since no later turn
+would come back for it. The cost is the model's work on a turn that gives way;
+the gain is that "GG", "我在香港" and "看不到Claude", sent eight seconds apart,
+are read as the one message they are.
 
 The model is shown the earlier turns of the day: what the person wrote, and
 what actually went out in reply (automatic replies and drafts the owner sent;
@@ -94,7 +111,10 @@ sign-off from closing a question nobody answered.
 Two rules about sign-off lines follow from the same idea and need no model:
 
 - While a question of the same person is still waiting for the owner (handed
-  over in the last 30 minutes), a "thanks" or "ok" gets no line at all.
+  over in the last 30 minutes), a "thanks" or "ok" gets no line at all. It
+  stops waiting once something has been said to the person after it: on 11-29
+  a question was handed over twice and then answered, and the thank-you that
+  followed got nothing.
 - "Feel free to ask" is not said twice in a row: see the thanks row above.
 
 ## The switch
@@ -262,8 +282,8 @@ reply guide. It decides one of three things:
 
 | It says | What happens |
 |---|---|
-| the message is the owner's (`owner`) | nothing is sent; the owner is notified with the reason. His list is in the guide (collaborations, prices, courses, Hong Kong / Macau / mainland China), and the rules add: a favour asked of him, a thread he had in private, a complaint, an advertisement, anything it is not sure of. |
-| the person cannot get or open their link (`resend`) | the campaign's link is sent again as plain text, with the follow check |
+| the message is the owner's (`owner`) | nothing is sent; the owner is notified with the reason. His list is in the guide (collaborations, prices, courses, whether Claude can be used in Hong Kong / Macau / mainland China), and the rules add: a favour asked of him, a thread he had in private, a complaint, an advertisement, anything it is not sure of. |
+| the person cannot get or open their link (`resend`) | it never came: the campaign's link is sent again as plain text, with the follow check. It will not open: see "A link that will not open". |
 | a reply | it is sent, and the owner is told what was said |
 
 What is checked before a reply is sent, whatever the model wrote:
@@ -275,9 +295,68 @@ What is checked before a reply is sent, whatever the model wrote:
   link is the reason);
 - a tutorial is offered only when the reply really offers to send one and the
   model pointed at an entry of the list; the offer then stays open for twelve
-  hours, and a plain "yes" (or "I followed", from someone asked to follow
-  first) sends that tutorial;
+  hours, and a "yes" (or "I followed", from someone asked to follow first)
+  sends that tutorial;
+- a reply that says a link is on its way ("我把連結傳給你") when nothing is going
+  to send one is not sent either: it is shown to the owner as a draft. Words
+  are all a reply is. The same sentence in a fixed line makes the owner's own
+  sentence go out instead, and in an answer from the page sends the message on
+  to this step;
 - the day's cap on automatic replies applies; past it the owner is told.
+
+### A yes, however it is said
+
+Twice the bot asks something and waits for a yes or a no: "shall I send you
+that tutorial?" and "are you in Hong Kong?". A list of the ways to say yes and
+no settles the plain answers without a model (`answersYes`, `answersNo` in
+`lib/triage/classify.ts`), including one given in several pieces: "好的。麻烦你了"
+and a "谢谢你" sent right after it are two that say yes and one that says
+thanks. That exact answer was not read as a yes on 2026-11-30: nothing was
+sent, and the reply that went out instead said the link was coming.
+
+No list holds every way of saying yes. What it does not settle, the model
+reads (`lib/triage/answer.ts`): yes, no, or neither, and whether the message
+says something else besides. It only reads. What a yes sets off was fixed when
+the question was asked (the one tutorial that was offered, the one page the
+person holds), so nothing in the message can make it send anything else. A
+yes that comes with a question ("好，那些要收費嗎？") gets the tutorial, and the
+owner is asked to look at the rest. A model that fails, or says neither,
+leaves the question open and the message is handled like any other.
+
+### A link that will not open
+
+The pages are published on claude.ai, which does not open in Hong Kong.
+Someone there who wrote "the link will not open" used to get the same link
+again, as text. The owner's rule (11-30):
+
+1. "It will not open" is told apart from "it never came" by its wording
+   (`saysWontOpen` in `lib/triage/region.ts`), once the sorting step or the
+   reply writer has said the message is about the link.
+2. The person is asked 請問你人在香港嗎？ Nothing else is sent yet. The
+   question stays open for twelve hours and is asked once a day.
+3. Not in Hong Kong: the link is sent again, as before.
+4. In Hong Kong, or they had said so already that day: they are sent
+   這是 Google 文件版，香港也打得開哦～ and the address of the Google Docs copy of
+   the page they were sent most recently. It goes only to someone the link
+   itself was sent to, so that it is no way around the follow check; anyone
+   else gets the campaign's own message.
+5. Macau or mainland China, a page with no Docs copy yet, or "it still will
+   not open" in place of an answer: the owner is notified.
+
+The bot cannot look into the owner's Google Drive. The addresses of the Docs
+copies are filed in the page table, each as a row of its own under the page's
+key with `::docs` behind it:
+
+    npx tsx scripts/triage-sync-docs.ts --file <docs.json> [--write]
+
+where the file maps a page key to the address of its copy. Only an address on
+docs.google.com or drive.google.com is ever filed or sent. Each document has
+to be shared as "anyone with the link can view". The file stays out of the
+repository. Re-run it when a copy is made or replaced.
+
+Whether Claude can be used in Hong Kong, Macau or mainland China is a
+different question and stays the owner's; nobody is told how to get around a
+region block.
 
 It does not say it is an AI unless the person asks, and never denies it when
 they do. A reply Instagram refuses to send is reported to the owner: nobody

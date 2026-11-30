@@ -1453,6 +1453,36 @@ describe("DM Worker — a typed DM is answered after a wait", () => {
     expect(mockQueueAdd.mock.calls[0][0]).toBe("process-triage");
   });
 
+  // 2026-11-29: a screenshot and the question under it came ten seconds
+  // apart, and each got an answer. The words about a picture take longer to
+  // type than the wait for a typed message.
+  it.each(["image", "video", "audio", "file"] as const)(
+    "makes a %s wait twenty seconds for the words that follow it",
+    async (attachmentKind) => {
+      const processor = getProcessor();
+      await processor(typedDm({ messageText: "", attachmentKind }));
+
+      expect(mockQueueAdd.mock.calls[0][2]).toMatchObject({ delay: 20_000 });
+    }
+  );
+
+  it("never makes a picture wait less than typed words", async () => {
+    vi.stubEnv("TRIAGE_REPLY_DELAY_SECONDS", "45");
+    const processor = getProcessor();
+    await processor(typedDm({ messageText: "", attachmentKind: "image" }));
+
+    expect(mockQueueAdd.mock.calls[0][2]).toMatchObject({ delay: 45_000 });
+  });
+
+  it("handles a picture on the spot too when the wait is switched off", async () => {
+    vi.stubEnv("TRIAGE_REPLY_DELAY_SECONDS", "0");
+    const processor = getProcessor();
+    await processor(typedDm({ messageText: "", attachmentKind: "image" }));
+
+    expect(mockRunTriage).toHaveBeenCalledTimes(1);
+    expect(mockQueueAdd).not.toHaveBeenCalled();
+  });
+
   it("acts on the claimed message when the wait is over", async () => {
     const processor = getProcessor();
     await processor({

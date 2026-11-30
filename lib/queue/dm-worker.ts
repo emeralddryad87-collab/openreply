@@ -30,7 +30,7 @@ import {
 import { decryptToken } from "@/lib/meta/oauth";
 import { matchKeywords } from "@/lib/utils/keyword-matcher";
 import { claimTriage, resumeTriage, runTriage, type TriageInput } from "@/lib/triage";
-import { CANNED_REPLIES, getReplyDelaySeconds } from "@/lib/triage/config";
+import { CANNED_REPLIES, getReplyDelaySecondsFor } from "@/lib/triage/config";
 import { findKeywordCampaign } from "@/lib/triage/keyword-dm";
 import { markBotActivity, markOffered, releaseResend } from "@/lib/triage/state";
 import { reserveDMSlot } from "@/lib/utils/rate-limiter";
@@ -1302,11 +1302,12 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
  * The message is claimed now and acted on by a delayed job. The wait is what
  * the owner asked for — a reply that lands the instant someone hits send
  * reads like a machine — and it is also what lets two messages sent in a row
- * be answered as one (see resumeTriage). With the wait set to zero the message
- * is handled on the spot, as it always was.
+ * be answered as one (see resumeTriage). A picture or a file waits longer:
+ * the words about it are still being typed. With the wait set to zero the
+ * message is handled on the spot, as it always was.
  */
 async function scheduleTriage(input: TriageInput): Promise<void> {
-  const delaySeconds = getReplyDelaySeconds();
+  const delaySeconds = getReplyDelaySecondsFor(Boolean(input.attachmentKind));
   if (delaySeconds <= 0) {
     await runTriage(input);
     return;

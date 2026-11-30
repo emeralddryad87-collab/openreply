@@ -1,6 +1,7 @@
 import { getRedisConnection } from "@/lib/queue/client";
 import {
   ASKED_HUMAN_SECONDS,
+  ASKED_REGION_SECONDS,
   ATTACHMENT_MAX_IMAGES,
   ATTACHMENT_URL_SECONDS,
   BOT_ACTIVITY_SECONDS,
@@ -118,6 +119,30 @@ export async function wasAskedHuman(accountId: string, userId: string): Promise<
 
 export async function clearAskedHuman(accountId: string, userId: string): Promise<void> {
   await getRedisConnection().del(askedHumanKey(accountId, userId));
+}
+
+const askedRegionKey = (accountId: string, userId: string) =>
+  `triage:asked-region:${accountId}:${userId}`;
+
+/**
+ * The sender was just asked "are you in Hong Kong?", because their link
+ * would not open. Their next yes or no answers that (see region.ts).
+ */
+export async function markAskedRegion(accountId: string, userId: string): Promise<void> {
+  await getRedisConnection().set(
+    askedRegionKey(accountId, userId),
+    String(Date.now()),
+    "EX",
+    ASKED_REGION_SECONDS
+  );
+}
+
+export async function wasAskedRegion(accountId: string, userId: string): Promise<boolean> {
+  return (await getRedisConnection().exists(askedRegionKey(accountId, userId))) === 1;
+}
+
+export async function clearAskedRegion(accountId: string, userId: string): Promise<void> {
+  await getRedisConnection().del(askedRegionKey(accountId, userId));
 }
 
 const offerKey = (accountId: string, userId: string) =>

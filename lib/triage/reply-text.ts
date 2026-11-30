@@ -21,6 +21,37 @@ const SENTENCE_END = /[。！？!?～~\n]/g;
 const SIMPLIFIED_ONLY =
   /[这们吗没问说还过时给对开关个为东见现发经样两办应让种觉试学习进该请谢欢题击链载页图电脑机费号录认识话别帮实际难复杂软装输设须择么]/;
 
+// "I will send you the link." Words a model can write and cannot keep: a
+// link goes out only where the code sends one (a campaign, after its follow
+// check). On 2026-11-30 a reply said "我把連結傳給你哦" to someone who had just
+// said yes to a tutorial, and nothing was sent. The patterns name a thing that
+// is sent (a link, a tutorial, a file) so that "我把指令貼給你：…", with the
+// command right behind it, is not taken for a promise.
+const SENT_THING = "(?:連結|链接|鏈接|網址|网址|教學|教学|檔案|档案|文件|頁面|页面)";
+const TO_YOU = "(?:你|您)";
+const SAME_SENTENCE = "[^。！？!?\\n]";
+const PROMISES_A_LINK = [
+  // 我把連結傳給你 / 我等等把教學發你 / 我再把檔案給你
+  new RegExp(
+    `我${SAME_SENTENCE}{0,8}(?:把|將|将)${SAME_SENTENCE}{0,14}${SENT_THING}${SAME_SENTENCE}{0,4}(?:傳|传|發|发|寄|貼|贴|給|给)(?:給|给)?${TO_YOU}`,
+    "u"
+  ),
+  // 連結我再傳給你 / 教學連結發給你
+  new RegExp(`${SENT_THING}${SAME_SENTENCE}{0,6}(?:傳|传|發|发|寄)(?:給|给)${TO_YOU}`, "u"),
+  // 馬上傳給你 / 等等發你
+  new RegExp(
+    `(?:馬上|马上|等等|等一下|稍後|稍后|晚點|晚点|這就|这就)${SAME_SENTENCE}{0,4}(?:傳|传|發|发|寄)(?:給|给)?${TO_YOU}`,
+    "u"
+  ),
+  /\b(?:i(?:'ll| will| can)?|let me) send (?:you|it|that|the link)\b/i,
+  /\bsend(?:ing)? you (?:the|a) link\b/i,
+];
+
+/** Whether the text says that a link, a tutorial or a file will be sent. */
+export function promisesLink(text: string): boolean {
+  return PROMISES_A_LINK.some((pattern) => pattern.test(text));
+}
+
 /** Whether the text holds characters only simplified Chinese uses. */
 export function hasSimplified(text: string): boolean {
   return SIMPLIFIED_ONLY.test(text);
