@@ -208,6 +208,15 @@ describe("GET /api/triage", () => {
     );
   });
 
+  // The Google Docs copy of a page is filed in the page table too. It is the
+  // same page in another place, not one more page the model answers from.
+  it("does not count a page's Google Docs copy as a page", async () => {
+    await GET();
+    expect(mockPrisma.instagramAccount.findMany.mock.calls[0][0].select._count).toEqual({
+      select: { triagePages: { where: { NOT: { key: { endsWith: "::docs" } } } } },
+    });
+  });
+
   it("still answers when the worker status cannot be read", async () => {
     mockCapabilities.mockRejectedValue(new Error("redis down"));
     mockLastOwnerReply.mockRejectedValue(new Error("redis down"));

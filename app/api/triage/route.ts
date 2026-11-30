@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/db/client";
 import { parseTriageMode, TRIAGE_MODES } from "@/lib/triage/config";
+import { DOCS_KEY_SUFFIX } from "@/lib/triage/region";
 import { setTriageMode } from "@/lib/triage/settings";
 import { getLastOwnerReplyAt, getWorkerCapabilities } from "@/lib/triage/state";
 import {
@@ -38,7 +39,11 @@ export async function GET() {
       instagramId: true,
       username: true,
       triageSetting: { select: { mode: true } },
-      _count: { select: { triagePages: true } },
+      // The pages the model answers from. The Google Docs copy of a page is
+      // filed in the same table (lib/triage/region.ts) and is not one more page.
+      _count: {
+        select: { triagePages: { where: { NOT: { key: { endsWith: DOCS_KEY_SUFFIX } } } } },
+      },
     },
   });
 
