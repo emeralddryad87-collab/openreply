@@ -45,7 +45,7 @@ const {
     wasAskedRegion: vi.fn(),
     markAskedRegion: vi.fn(),
     clearAskedRegion: vi.fn(),
-    takeTildeTurn: vi.fn(),
+    takeReplyNumber: vi.fn(),
     isPaused: vi.fn(),
     claimResend: vi.fn(),
     saveAttachmentUrls: vi.fn(),
@@ -90,12 +90,12 @@ vi.mock("@/lib/queue/client", () => ({
 import { answerHeldBack, claimTriage, resumeTriage, runTriage } from "@/lib/triage";
 import { originalLine, type LineKind } from "@/lib/triage/wording";
 
-const SIGN_OFF = "好的哦，如果有任何問題都歡迎來問我~";
+const SIGN_OFF = "好的 如果有任何問題都歡迎來問我~";
 const THANKS = "不用客氣~ 有問題都可以問我";
 const THANKS_SHORT = "不用客氣~";
-const QUOTA_OFFER = "我有做過省額度的教學哦，如果要的話我可以把連結傳給你～";
-const DISCLOSURE = "是的，這是 AI 自動回覆哦～你是想找本人嗎？";
-const HANDOFF = "好的，已經幫你轉給本人了～";
+const QUOTA_OFFER = "我有做過省額度的教學 如果要的話我可以把連結傳給你～";
+const DISCLOSURE = "是的 這是 AI 自動回覆～你是想找本人嗎？";
+const HANDOFF = "好的 已經幫你轉給本人了～";
 
 const INPUT = {
   instagramAccountId: "ig_1",
@@ -107,8 +107,8 @@ const INPUT = {
 const FOLLOW_UP = "到這裏還明白嗎？想問下有什麽東西想學的呢？";
 const STUCK = "請問你是哪一步卡住了呢？可以截圖給我看嘛？";
 const WHERE_TO_START =
-  "你可以先想一下你現在目前遇到最麻煩可是又最繁雜的手頭工作，比如說 email reply 或者是回訊息，或者寫報表，其實這些都是可以用 Claude 自動化的";
-const USE_COMPUTER = "這個要用電腦才能做哦，手機目前沒辦法～";
+  "你可以先想一下你現在目前遇到最麻煩可是又最繁雜的手頭工作 比如說 email reply 或者是回訊息 或者寫報表 其實這些都是可以用 Claude 自動化的";
+const USE_COMPUTER = "這個要用電腦才能做 手機目前沒辦法～";
 
 const PRIOR_LOG = {
   commenterName: "fan",
@@ -205,9 +205,10 @@ beforeEach(() => {
   mockState.markAskedRegion.mockResolvedValue(undefined);
   mockState.clearAskedRegion.mockReset();
   mockState.clearAskedRegion.mockResolvedValue(undefined);
-  // Every reply keeps its own wording unless a test takes the turn away.
-  mockState.takeTildeTurn.mockReset();
-  mockState.takeTildeTurn.mockResolvedValue(true);
+  // No reply is counted unless a test says which one it is: it then goes
+  // out exactly as it was written.
+  mockState.takeReplyNumber.mockReset();
+  mockState.takeReplyNumber.mockResolvedValue(undefined);
   mockState.isPaused.mockReset();
   mockState.isPaused.mockResolvedValue(false);
   // No reply written unless a test asks for one: the message is then the
@@ -1700,11 +1701,11 @@ describe("the conversation the owner complained about (2026-11-25)", () => {
   //   them  免費版的也支援嗎
   //   us    頁面有寫到不需要另外申請 API key，但免費版是否支援還不太確定呢，你方便截圖給我看一下嗎？
   //   them  欸…尚未嘗試
-  //   us    好的哦，如果有任何問題都歡迎來問我~
+  //   us    好的 如果有任何問題都歡迎來問我~
   //   them  好的 謝謝
   //   us    不用客氣~ 有問題都可以問我
   // A question nobody answered, closed twice with "feel free to ask".
-  const FREE_PLAN = "免費版沒辦法哦，這個要用到 Claude Code，要 Pro 以上才有～";
+  const FREE_PLAN = "免費版沒辦法 這個要用到 Claude Code 要 Pro 以上才有～";
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -3126,7 +3127,7 @@ describe("runTriage — a yes to an offered tutorial, however it is said (2026-1
     },
     { jobId: "triage_send_auto_k35_log_1" },
   ];
-  const QUESTION = "我有做過「Claude 6 個隱藏功能」的教學哦，要的話我把連結傳給你～";
+  const QUESTION = "我有做過「Claude 6 個隱藏功能」的教學 要的話我把連結傳給你～";
   const SENT = { category: "tutorial", action: "REPLIED", replyText: "〔傳教學〕" };
 
   beforeEach(() => {
@@ -3517,7 +3518,7 @@ describe("resumeTriage — the person writes again while the turn is at work (20
 describe("runTriage — a link that will not open (2026-11-30)", () => {
   const ASK = "請問你人在香港嗎？";
   const DOCS = "https://docs.google.com/document/d/1AbC_dEf-123/edit";
-  const DOCS_MESSAGE = `這是 Google 文件版，香港也打得開哦～\n${DOCS}`;
+  const DOCS_MESSAGE = `這是 Google 文件版 香港也打得開～\n${DOCS}`;
   // The row that records the link itself being sent, and the opening DM before it.
   const REVEAL_LOG = { ...PRIOR_LOG, commentId: "reveal:user_1" };
   const OPENING_LOG = { ...PRIOR_LOG, commentId: "comment_9" };
@@ -3989,7 +3990,13 @@ describe("runTriage — handing over, and the notice that offers to hand back (2
   });
 });
 
-describe("runTriage — not every reply ends in a ～ (2026-12-01)", () => {
+describe("runTriage — a reply said the way the owner says things (2026-12-01)", () => {
+  // Of every three replies the first may keep its "～", the second one "哦",
+  // the third neither. What that does to a sentence is tested with inHisVoice.
+  const FIRST = 1;
+  const SECOND = 2;
+  const THIRD = 3;
+
   beforeEach(() => {
     vi.clearAllMocks();
     setMode("full");
@@ -4005,50 +4012,65 @@ describe("runTriage — not every reply ends in a ～ (2026-12-01)", () => {
     mockState.wasAskedHuman.mockResolvedValue(false);
     mockState.getOffered.mockResolvedValue(null);
     mockState.markBotActivity.mockResolvedValue(undefined);
-    mockState.takeTildeTurn.mockResolvedValue(false);
+    mockState.takeReplyNumber.mockResolvedValue(THIRD);
     mockNotifyOwner.mockResolvedValue(true);
     mockIsAiConfigured.mockReturnValue(true);
     mockSendDirectMessage.mockResolvedValue({ recipient_id: "user_1", message_id: "m" });
     mockAnswerFromPages.mockResolvedValue({ category: "other", answer: null, reason: "x" });
   });
 
-  it("goes out without it when it is not this reply's turn", async () => {
+  const WRITTEN = "不是電腦壞掉哦，重新安裝一次就可以了～";
+
+  it("goes out without the ～ when it is not this reply's turn to keep one", async () => {
     const outcome = await send("謝謝");
 
-    expect(sent()).toEqual(["不用客氣，有問題都可以問我"]);
+    expect(sent()).toEqual(["不用客氣 有問題都可以問我"]);
     // What is logged is what was sent.
-    expect(outcome).toMatchObject({ action: "REPLIED", replyText: "不用客氣，有問題都可以問我" });
-    expect(logged().replyText).toBe("不用客氣，有問題都可以問我");
+    expect(outcome).toMatchObject({ action: "REPLIED", replyText: "不用客氣 有問題都可以問我" });
+    expect(logged().replyText).toBe("不用客氣 有問題都可以問我");
   });
 
-  it("keeps it on the reply whose turn it is", async () => {
-    mockState.takeTildeTurn.mockResolvedValue(true);
+  it("keeps the ～ on the first reply of three", async () => {
+    mockState.takeReplyNumber.mockResolvedValue(FIRST);
     await send("謝謝");
     expect(sent()).toEqual([THANKS]);
   });
 
   it("is counted for the account, once per reply that goes out", async () => {
     await send("謝謝");
-    expect(mockState.takeTildeTurn).toHaveBeenCalledTimes(1);
-    expect(mockState.takeTildeTurn).toHaveBeenCalledWith("ig_1");
+    expect(mockState.takeReplyNumber).toHaveBeenCalledTimes(1);
+    expect(mockState.takeReplyNumber).toHaveBeenCalledWith("ig_1");
   });
 
-  it("applies to what the model writes as an answer", async () => {
-    mockWriteReply.mockResolvedValue(
-      wrote({ reply: "不是電腦壞掉哦，重新安裝一次就可以了～", why: "回答安裝問題" })
-    );
+  it.each([
+    [FIRST, "不是電腦壞掉 重新安裝一次就可以了～"],
+    [SECOND, "不是電腦壞掉哦 重新安裝一次就可以了"],
+    [THIRD, "不是電腦壞掉 重新安裝一次就可以了"],
+  ])("holds what the model writes to it: reply %i of three", async (number, heard) => {
+    mockState.takeReplyNumber.mockResolvedValue(number);
+    mockWriteReply.mockResolvedValue(wrote({ reply: WRITTEN, why: "回答安裝問題" }));
     await send("這是不是我電腦的問題");
-    expect(sent()).toEqual(["不是電腦壞掉哦，重新安裝一次就可以了"]);
+    expect(sent()).toEqual([heard]);
+  });
+
+  // "好的哦" is what the follower pointed at.
+  it("never lets 好的哦 out, on any reply", async () => {
+    for (const number of [FIRST, SECOND, THIRD]) {
+      mockSendDirectMessage.mockClear();
+      mockPrisma.triageLog.create.mockResolvedValue({ id: `log_${number}`, createdAt: CLAIMED_AT });
+      mockState.takeReplyNumber.mockResolvedValue(number);
+      mockWriteReply.mockResolvedValue(wrote({ reply: "好的哦，明天試的時候有問題再跟我說", why: "x" }));
+      await runTriage({ ...INPUT, messageId: `mid_${number}`, messageText: "那我明天再弄弄看好了" });
+      expect(sent()).toEqual(["好的 明天試的時候有問題再跟我說"]);
+    }
   });
 
   it("shows the owner what actually went out", async () => {
-    mockWriteReply.mockResolvedValue(
-      wrote({ reply: "不是電腦壞掉哦，重新安裝一次就可以了～", why: "回答安裝問題" })
-    );
+    mockWriteReply.mockResolvedValue(wrote({ reply: WRITTEN, why: "回答安裝問題" }));
     await send("這是不是我電腦的問題");
     expect(mockNotifyOwner.mock.calls[0][0].handled).toEqual({
       kind: "auto",
-      text: "不是電腦壞掉哦，重新安裝一次就可以了",
+      text: "不是電腦壞掉 重新安裝一次就可以了",
     });
   });
 
@@ -4057,28 +4079,57 @@ describe("runTriage — not every reply ends in a ～ (2026-12-01)", () => {
       wrote({ reply: "把它放到 ~/.claude/skills/，大概等 3~5 分鐘就好了～", why: "x" })
     );
     await send("要放在哪裡");
-    expect(sent()).toEqual(["把它放到 ~/.claude/skills/，大概等 3~5 分鐘就好了"]);
+    expect(sent()).toEqual(["把它放到 ~/.claude/skills/ 大概等 3~5 分鐘就好了"]);
+  });
+
+  it("leaves a reply in English as it is", async () => {
+    const english = "Sure, just follow step one, and you're set!";
+    mockWriteReply.mockResolvedValue(wrote({ reply: english, why: "x" }));
+    await send("how do I start");
+    expect(sent()).toEqual([english]);
+  });
+
+  // He reads a draft before it goes out: nothing is taken from it but what
+  // he never says.
+  it("writes a draft his way too, keeping its ～ and its 哦", async () => {
+    mockWriteReply.mockResolvedValue(
+      wrote({
+        reply: "好的哦，連結在這裡哦～ https://evil.example/x",
+        why: "對方要連結",
+        hold: "回覆裡有你沒發過的連結（https://evil.example/x），要你看過才發",
+      })
+    );
+    const outcome = await send("可以再給我一次連結嗎");
+
+    expect(outcome).toMatchObject({ action: "ESCALATED" });
+    expect(logged().replyText).toBe("好的 連結在這裡哦～ https://evil.example/x");
+    expect(mockNotifyOwner.mock.calls[0][0].draft).toMatchObject({
+      text: "好的 連結在這裡哦～ https://evil.example/x",
+    });
+    // Nothing went out, so nothing was counted.
+    expect(mockState.takeReplyNumber).not.toHaveBeenCalled();
   });
 
   it("goes out as written when the count cannot be read", async () => {
-    mockState.takeTildeTurn.mockRejectedValue(new Error("redis down"));
+    mockState.takeReplyNumber.mockRejectedValue(new Error("redis down"));
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    mockWriteReply.mockResolvedValue(wrote({ reply: WRITTEN, why: "x" }));
 
-    await send("謝謝");
-    expect(sent()).toEqual([THANKS]);
+    await send("這是不是我電腦的問題");
+    expect(sent()).toEqual([WRITTEN]);
     errors.mockRestore();
   });
 
   it("is not counted for a reply that is only logged, or that the day's limit holds back", async () => {
     setMode("dry_run");
     await send("謝謝");
-    expect(mockState.takeTildeTurn).not.toHaveBeenCalled();
+    expect(mockState.takeReplyNumber).not.toHaveBeenCalled();
 
     setMode("full");
     alreadySent({ replies: 6 });
     mockPrisma.triageLog.create.mockResolvedValue({ id: "log_2", createdAt: CLAIMED_AT });
     await runTriage({ ...INPUT, messageId: "mid_2", messageText: "謝謝" });
-    expect(mockState.takeTildeTurn).not.toHaveBeenCalled();
+    expect(mockState.takeReplyNumber).not.toHaveBeenCalled();
   });
 });
 

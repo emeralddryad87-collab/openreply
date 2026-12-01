@@ -104,7 +104,7 @@ describe("a yes or a no said in several pieces", () => {
 
 describe("reading the answer to a question we asked", () => {
   const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-  const QUESTION = "我有做過「Claude 6 個隱藏功能」的教學哦，要的話我把連結傳給你～";
+  const QUESTION = "我有做過「Claude 6 個隱藏功能」的教學 要的話我把連結傳給你～";
 
   beforeEach(() => {
     mockAskClaude.mockReset();

@@ -4,24 +4,24 @@ Handles the inbound DMs that no campaign keyword claimed.
 
 | The sender wrote | What happens |
 |---|---|
-| "no questions", "all clear", "got it" (沒問題, 都很清楚, 都理解, 了解, …) | a sign-off line. The owner's own: 好的哦，如果有任何問題都歡迎來問我~ |
+| "no questions", "all clear", "got it" (沒問題, 都很清楚, 都理解, 了解, …) | a sign-off line. The owner's own: 好的 如果有任何問題都歡迎來問我~ |
 | "thanks" (謝謝, thanks, …) | a thanks line. The owner's own: 不用客氣~ 有問題都可以問我 — or just 不用客氣~ when a line that already invited questions went out in the last ten minutes |
 | a campaign keyword, or a plain request for it (PDF, 外掛, 請問外掛呢？) | answered by that campaign itself — follow gate, link button and follow-up — as if they had commented it. Once a day per person; a second ask goes to the owner. "外掛打不開" is not a request and goes to the owner too. |
 | "I never got the link", "there is no button", "I cannot see it on my computer" (沒收到, 沒有按鈕, 找不到連結, 電腦看不到連結, …), or "I followed you" typed instead of tapping the button (已追蹤, 您好! 我已追蹤, …) | the link of their latest running campaign is sent again, as plain text. A confirmed follower gets the link; anyone else is asked, in text, to follow and to type 已追蹤, which then gets it. Once a day per person and campaign; a second time goes to the owner. The owner is told of every re-send (his rule, 11-26). |
-| "my link will not open" (連結打不開, 開不到, 點不進去, can't open it) | asked first whether they are in Hong Kong. The owner's own: 請問你人在香港嗎？ There (or said so already): the Google Docs copy of their page, behind 這是 Google 文件版，香港也打得開哦～ Not there: the link again, as in the row above. Macau, mainland China, or a page with no Docs copy yet: the owner is notified. See "A link that will not open" (his rule, 11-30). |
+| "my link will not open" (連結打不開, 開不到, 點不進去, can't open it) | asked first whether they are in Hong Kong. The owner's own: 請問你人在香港嗎？ There (or said so already): the Google Docs copy of their page, behind 這是 Google 文件版 香港也打得開～ Not there: the link again, as in the row above. Macau, mainland China, or a page with no Docs copy yet: the owner is notified. See "A link that will not open" (his rule, 11-30). |
 | a bare acknowledgement (可以, 好的, ok, 👍) | the same sign-off line: it is nearly always the answer to "does that make sense?" |
 | "not hard", "will try later" (不會, 還好, 等下才試試, 還沒試) | the same sign-off line |
 | "I do not get it", "it is hard" (不知道如何使用, 看不懂, 覺得難), with no word about which part | asked which step, and for a screenshot. The owner's own: 請問你是哪一步卡住了呢？可以截圖給我看嘛？ Still stuck after that: the owner is notified. |
 | new to AI tools and asks where to begin | told where to start. The owner's own: 你可以先想一下你現在目前遇到最麻煩可是又最繁雜的手頭工作… |
-| asks whether it can be done on a phone | told it takes a computer. The owner's own: 這個要用電腦才能做哦，手機目前沒辦法～ |
-| their Claude quota keeps running out | an offer: 我有做過省額度的教學哦，如果要的話我可以把連結傳給你～ A yes sends the campaign of the quota tutorial (`QUOTA_TUTORIAL_PAGE_KEY`), with the same follow check as above. Not offered to someone who already holds that page, or when its campaign is not running: the owner is notified instead. |
+| asks whether it can be done on a phone | told it takes a computer. The owner's own: 這個要用電腦才能做 手機目前沒辦法～ |
+| their Claude quota keeps running out | an offer: 我有做過省額度的教學 如果要的話我可以把連結傳給你～ A yes sends the campaign of the quota tutorial (`QUOTA_TUTORIAL_PAGE_KEY`), with the same follow check as above. Not offered to someone who already holds that page, or when its campaign is not running: the owner is notified instead. |
 | wants to learn a topic, asks whether there is a tutorial on one, asks to be taught (可以教我影片剪輯嗎, 可以出一集教 Gemini 嗎) | the model is given the list of tutorials the owner can send right now and offers the one that fits (我有做過剪片的教學哦，要的話我把連結傳給你～). It never claims a tutorial that is not on the list and never recommends a tool he has not taught. The person's "yes" sends them that tutorial through its campaign, however the yes is said: a list settles the plain ones, and the model reads the rest (see "A yes, however it is said"). The owner is told of every one of these (his rule, 11-26). |
 | a picture | the model looks at it — a screenshot of what went wrong is usually the whole question — and the message is answered like any other the page does not settle. The notice says what the picture showed. Sent with a line of text, the two are answered as one. |
 | a video, a voice note or a file | no reply; the owner is notified (the model cannot open these) |
 | the other account's own auto-reply (an away message, a bot menu, "此為系統自動訊息") | nothing: no reply and no notice. It is still written to the log. |
 | a question the page they were sent, or one of the owner's standing answers, settles | an answer in one sentence, written from those only, sent as it is (no "（自動回覆）" tag) |
-| "is this an AI?" / "is this the real person?" | always told yes, and asked whether they want the owner. The owner's own: 是的，這是 AI 自動回覆哦～你是想找本人嗎？ A yes hands the conversation to the owner; a no gets the sign-off line. Asked again within ten minutes, the line is not repeated: whatever else that message asks goes to the owner. |
-| asks for the owner in person | the owner is notified, and the person is told so. The owner's own: 好的，已經幫你轉給本人了～ Nothing more is sent to that person for 24 hours. |
+| "is this an AI?" / "is this the real person?" | always told yes, and asked whether they want the owner. The owner's own: 是的 這是 AI 自動回覆～你是想找本人嗎？ A yes hands the conversation to the owner; a no gets the sign-off line. Asked again within ten minutes, the line is not repeated: whatever else that message asks goes to the owner. |
+| asks for the owner in person | the owner is notified, and the person is told so. The owner's own: 好的 已經幫你轉給本人了～ Nothing more is sent to that person for 24 hours. |
 | anything else the page does not answer: how a tool works, what an error means, small talk | the model answers it, in the owner's voice, when it is sure, and the owner is told what was said (his rule, 11-29; see "What the page does not answer") |
 | collaboration, prices, the owner's courses, a favour asked of him, a complaint, anything the model is not sure of | no reply; the owner is notified |
 
@@ -155,14 +155,19 @@ Roll out in that order. The same panel shows what to check between steps:
   24 hours. A real question from them in that time is still flagged to the owner.
   The same holds for someone he paused from their notice, until he hands the
   conversation back (see "Pausing the automatic replies for one person").
-- Not every reply ends in a "～" (the owner's rule, 12-01). His own sentences
-  nearly all do, so every reply the model wrote did too. A model cannot keep
-  to "now and then": each reply is written without knowing the last. So the
-  code counts: of every `TILDE_EVERY` (3) replies the account sends, the first
-  keeps its own, and the others go out without (`withoutTildes` in
-  `lib/triage/reply-text.ts`). Only the decorative ones are taken: a "~" in a
-  path or a command (`~/.claude`, `HEAD~1`) or next to a number ("3~5 天") is
-  left alone. The log and the notice show what was sent.
+- A reply is held to the way the owner says things (his rules, 12-01, after
+  a follower told him the replies read like a mainland-Chinese shop's
+  customer service): "好的", never "好的哦"; a space where a pause would be, not
+  a "，"; and not a "～" or a "哦" on every reply. The guide tells the model so
+  and his own sentences are written that way, but "not every reply" is
+  counted across replies, which a model writing one reply cannot do. So the
+  code counts (`inHisVoice` in `lib/triage/reply-text.ts`): of every
+  `VOICE_CYCLE` (3) replies the account sends, the first may keep its "～",
+  the second one "哦" or "喔", the third neither; "好的哦" and the commas go
+  from all of them. Only decoration is taken: a "~" in a path or a command
+  (`~/.claude`, `HEAD~1`) or next to a number ("3~5 天") is left alone, and so
+  is everything in English. The log and the notice show what was sent. A
+  draft is written the same way but keeps its "～" and "哦": he reads it first.
 - The same fixed line is not sent to the same person twice within 24 hours, so
   "了解" → line → "好的" → line cannot loop. (The AI disclosure is the exception:
   it is given every time it is asked for.)
@@ -346,7 +351,7 @@ again, as text. The owner's rule (11-30):
    question stays open for twelve hours and is asked once a day.
 3. Not in Hong Kong: the link is sent again, as before.
 4. In Hong Kong, or they had said so already that day: they are sent
-   這是 Google 文件版，香港也打得開哦～ and the address of the Google Docs copy of
+   這是 Google 文件版 香港也打得開～ and the address of the Google Docs copy of
    the page they were sent most recently. It goes only to someone the link
    itself was sent to, so that it is no way around the follow check; anyone
    else gets the campaign's own message.

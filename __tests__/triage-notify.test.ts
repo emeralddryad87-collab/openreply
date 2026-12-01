@@ -737,7 +737,7 @@ describe("a notice that tells what was done", () => {
   });
 
   it("makes the phone ring all the same when it is asked to", async () => {
-    await notifyOwner(answered("我要找本人", "好的，已經幫你轉給本人了～"), { ring: true });
+    await notifyOwner(answered("我要找本人", "好的 已經幫你轉給本人了～"), { ring: true });
     expect(bodies()[0]).not.toHaveProperty("disable_notification");
   });
 });

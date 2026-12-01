@@ -21,6 +21,7 @@ import {
   INVITE_REPEAT_SECONDS,
   OPEN_QUESTION_SECONDS,
   QUOTA_TUTORIAL_PAGE_KEY,
+  VOICE_CYCLE,
   getDailyReplyCap,
   getEligibleDays,
   parseTriageMode,
@@ -36,7 +37,7 @@ import {
   saysWontOpen,
 } from "@/lib/triage/region";
 import { writeReply } from "@/lib/triage/reply";
-import { withoutTildes } from "@/lib/triage/reply-text";
+import { KEEPS_ALL, inHisVoice, voiceTurn } from "@/lib/triage/reply-text";
 import type { NoticeDraft } from "@/lib/triage/state";
 import {
   claimResend,
@@ -54,7 +55,7 @@ import {
   markOffered,
   ownerRepliedRecently,
   saveAttachmentUrls,
-  takeTildeTurn,
+  takeReplyNumber,
   wasAskedHuman,
   wasAskedRegion,
 } from "@/lib/triage/state";
@@ -929,16 +930,19 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
     if (mode === "dry_run") {
       return record(category, "DRY_RUN", { ...extra, replyText });
     }
-    // The owner's rule (12-01): not every reply ends in a "～". One in a few
-    // keeps its own; the others go out without (see withoutTildes). When the
-    // count cannot be read, the reply goes out as it was written.
-    let keepsTildes = true;
+    // The owner's rules (12-01) for how a reply sounds: "好的", a space for
+    // a pause, and not a "～" or a "哦" on every one. Which this reply may
+    // keep goes by its number (see inHisVoice). When the count cannot be
+    // read, the reply goes out as it was written.
+    let text = replyText;
     try {
-      keepsTildes = (await takeTildeTurn(account.instagramId)) !== false;
+      const sent = await takeReplyNumber(account.instagramId);
+      if (typeof sent === "number" && Number.isFinite(sent)) {
+        text = inHisVoice(replyText, voiceTurn(sent, VOICE_CYCLE));
+      }
     } catch (error) {
       console.error("[Triage] Could not count the reply:", error);
     }
-    const text = keepsTildes ? replyText : withoutTildes(replyText);
     try {
       if (!account.accessToken) throw new Error(REASON.noToken);
       // So the echo of this reply is recognised as ours, not as the owner
@@ -1297,8 +1301,8 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
     if (offered === "quota") return CANNED_REPLIES.quota_offer;
     const title = (await loadTutorials(account.id)).find((t) => t.key === offered)?.title;
     return title
-      ? `我有做過「${title}」的教學哦，要的話我把連結傳給你～`
-      : "我有做過這個主題的教學哦，要的話我把連結傳給你～";
+      ? `我有做過「${title}」的教學 要的話我把連結傳給你～`
+      : "我有做過這個主題的教學 要的話我把連結傳給你～";
   };
 
   // What the page does not answer. The model answers it itself, in the
@@ -1346,7 +1350,9 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
     if (written.hold) {
       return escalate(category, `${why}｜${written.hold}`, {
         seen,
-        draft: { text: written.reply, offeredKey: written.offeredKey },
+        // He reads it before it goes out, so nothing is taken from it; only
+        // "好的哦" and the commas are his rules for every reply.
+        draft: { text: inHisVoice(written.reply, KEEPS_ALL), offeredKey: written.offeredKey },
       });
     }
 

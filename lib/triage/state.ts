@@ -13,7 +13,6 @@ import {
   OWNER_QUIET_SECONDS,
   PAUSE_SECONDS,
   RESEND_ONCE_SECONDS,
-  TILDE_EVERY,
 } from "@/lib/triage/config";
 
 /**
@@ -97,16 +96,16 @@ export async function ownerRepliedRecently(
   return (await getRedisConnection().exists(ownerKey(accountId, userId))) === 1;
 }
 
-const tildeKey = (accountId: string) => `triage:tilde:${accountId}`;
+const repliesKey = (accountId: string) => `triage:tilde:${accountId}`;
 
 /**
- * Whether the reply about to go out is one that may keep its "～": the first
- * of every TILDE_EVERY this account sends, counted across everyone it replies
- * to, because that is how the owner sees them arrive.
+ * Count the reply about to go out, and say which one it is. The replies of an
+ * account are counted across everyone it replies to, because that is how the
+ * owner sees them arrive; what the count decides is in reply-text.ts
+ * (voiceTurn): which reply may keep its "～", and which its "哦".
  */
-export async function takeTildeTurn(accountId: string): Promise<boolean> {
-  const sent = await getRedisConnection().incr(tildeKey(accountId));
-  return sent % TILDE_EVERY === 1;
+export async function takeReplyNumber(accountId: string): Promise<number> {
+  return getRedisConnection().incr(repliesKey(accountId));
 }
 
 const askedHumanKey = (accountId: string, userId: string) =>

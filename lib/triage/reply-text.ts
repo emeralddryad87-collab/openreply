@@ -56,8 +56,8 @@ export function promisesLink(text: string): boolean {
 // gave as an example has one, so every reply the model wrote had one too. His
 // rule (2026-12-01): not every reply. The model cannot keep to "now and
 // then": each reply is written without knowing the last. So the code decides
-// which replies may keep theirs (see takeTildeTurn), and this takes them out
-// of the others.
+// which replies may keep theirs (see voiceTurn below), and this takes them
+// out of the others.
 //
 // Only the decorative ones go. A "~" that is part of a path or a command
 // ("~/.claude", "HEAD~1"), or stands between or before numbers ("3~5 天",
@@ -84,6 +84,60 @@ export function withoutTildes(text: string): string {
     // Between two phrases, where it stood for a pause.
     return "，";
   });
+}
+
+// How the owner wants a reply to sound (2026-12-01, after a follower told
+// him the replies read like a mainland-Chinese shop's customer service, and
+// that in Taiwan one says "好的"):
+//
+//   - never "好的哦": "好的";
+//   - few "哦" and "喔": at most one in a reply, and in most replies none;
+//   - a pause is a space, the way he types himself, not a "，";
+//   - not every reply ends in a "～" (above).
+//
+// The guide tells the model all of this, and his own sentences are written
+// that way. This holds every reply to it whatever the model wrote, because
+// "few" and "not every" are counted across replies, which a model writing one
+// reply cannot do. English is left alone: none of these marks is in it.
+const OH = /[哦喔]/gu;
+
+/** What the reply about to go out may keep. */
+export interface VoiceTurn {
+  tildes: boolean;
+  oh: boolean;
+}
+
+/** Everything kept: for a reply the owner reads before it is sent. */
+export const KEEPS_ALL: VoiceTurn = { tildes: true, oh: true };
+
+/**
+ * What the `sent`-th reply of an account may keep: of every `cycle` in a
+ * row, the first its "～", the second one "哦", the others neither.
+ */
+export function voiceTurn(sent: number, cycle: number): VoiceTurn {
+  return { tildes: sent % cycle === 1, oh: sent % cycle === 2 };
+}
+
+/** The reply, said the way the owner says things. */
+export function inHisVoice(text: string, keeps: VoiceTurn): string {
+  let kept = false;
+  let voiced = text
+    .replace(/好的[哦喔]/gu, "好的")
+    .replace(OH, (oh) => {
+      if (!keeps.oh || kept) return "";
+      kept = true;
+      return oh;
+    });
+  if (!keeps.tildes) voiced = withoutTildes(voiced);
+  return (
+    voiced
+      // A pause is a space. Whatever stood around the comma is not doubled.
+      .replace(/[ \t]*，[ \t]*/gu, " ")
+      .replace(/[ \t]{2,}/g, " ")
+      // No space is left hanging at either end of a line.
+      .replace(/[ \t]+$/gm, "")
+      .replace(/^[ \t]+/gm, "")
+  );
 }
 
 /** Whether the text holds characters only simplified Chinese uses. */

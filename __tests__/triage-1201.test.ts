@@ -53,7 +53,7 @@ const { fakeRedis, mockPrisma } = vi.hoisted(() => {
 vi.mock("@/lib/queue/client", () => ({ getRedisConnection: () => fakeRedis }));
 vi.mock("@/lib/db/client", () => ({ prisma: mockPrisma }));
 
-import { PAUSE_SECONDS, TILDE_EVERY } from "@/lib/triage/config";
+import { PAUSE_SECONDS, VOICE_CYCLE } from "@/lib/triage/config";
 import { claimHeldBack } from "@/lib/triage/held-back";
 import {
   formatNotice,
@@ -62,7 +62,7 @@ import {
   pauseButton,
   updateNotice,
 } from "@/lib/triage/notify";
-import { withoutTildes } from "@/lib/triage/reply-text";
+import { KEEPS_ALL, inHisVoice, voiceTurn, withoutTildes } from "@/lib/triage/reply-text";
 import {
   getNoticeThread,
   handedOffRecently,
@@ -73,7 +73,7 @@ import {
   ownerRepliedRecently,
   recordEcho,
   resumeAutomatic,
-  takeTildeTurn,
+  takeReplyNumber,
 } from "@/lib/triage/state";
 
 const HOUR = 60 * 60 * 1000;
@@ -130,18 +130,109 @@ describe("a reply without its decorative ～", () => {
   });
 });
 
-describe("which reply may keep its ～", () => {
-  it("is the first of every three the account sends", async () => {
-    expect(TILDE_EVERY).toBe(3);
-    const turns: boolean[] = [];
-    for (let i = 0; i < 7; i += 1) turns.push(await takeTildeTurn("ig_1"));
-    expect(turns).toEqual([true, false, false, true, false, false, true]);
+describe("which reply may keep what", () => {
+  it("is decided by the number of the reply, counted per account", async () => {
+    expect(await takeReplyNumber("ig_1")).toBe(1);
+    expect(await takeReplyNumber("ig_1")).toBe(2);
+    expect(await takeReplyNumber("ig_2")).toBe(1);
+    expect(await takeReplyNumber("ig_1")).toBe(3);
   });
 
-  it("is counted per account", async () => {
-    await takeTildeTurn("ig_1");
-    expect(await takeTildeTurn("ig_2")).toBe(true);
-    expect(await takeTildeTurn("ig_1")).toBe(false);
+  it("gives the ～ to the first of every three, one 哦 to the second, neither to the third", () => {
+    expect(VOICE_CYCLE).toBe(3);
+    expect([1, 2, 3, 4, 5, 6].map((sent) => voiceTurn(sent, VOICE_CYCLE))).toEqual([
+      { tildes: true, oh: false },
+      { tildes: false, oh: true },
+      { tildes: false, oh: false },
+      { tildes: true, oh: false },
+      { tildes: false, oh: true },
+      { tildes: false, oh: false },
+    ]);
+  });
+});
+
+// 2026-12-01: a follower told the owner the replies read like a
+// mainland-Chinese shop's customer service, and that in Taiwan one says "好的".
+describe("a reply said the way the owner says things", () => {
+  const PLAIN = { tildes: false, oh: false };
+  const WITH_OH = { tildes: false, oh: true };
+  const WITH_TILDES = { tildes: true, oh: false };
+
+  // What went out that afternoon, and how it reads now.
+  it.each([
+    ["好的哦，明天試的時候有任何問題都歡迎來問我", "好的 明天試的時候有任何問題都歡迎來問我"],
+    ["那就好哦，之後有任何問題都歡迎來問我", "那就好 之後有任何問題都歡迎來問我"],
+    ["這些外掛要用電腦才能設定哦，手機目前沒辦法～", "這些外掛要用電腦才能設定 手機目前沒辦法"],
+    ["被你發現了，這的確是 AI 自動回覆哦～你是想找本人嗎？", "被你發現了 這的確是 AI 自動回覆 你是想找本人嗎？"],
+    [
+      "不會同步哦，這些外掛是裝在你電腦上的 Claude Code 裡，只有在電腦上用 Claude Code 的時候才會有作用，手機的 Claude app 不會跟著有。",
+      "不會同步 這些外掛是裝在你電腦上的 Claude Code 裡 只有在電腦上用 Claude Code 的時候才會有作用 手機的 Claude app 不會跟著有。",
+    ],
+  ])("%s", (written, sent) => {
+    expect(inHisVoice(written, PLAIN)).toBe(sent);
+  });
+
+  it("never says 好的哦: it is 好的, whatever else the reply may keep", () => {
+    for (const keeps of [PLAIN, WITH_OH, WITH_TILDES, KEEPS_ALL]) {
+      expect(inHisVoice("好的哦", keeps)).toBe("好的");
+      expect(inHisVoice("好的喔 那就這樣", keeps)).toBe("好的 那就這樣");
+    }
+  });
+
+  it("puts a space where a comma stood, and never two", () => {
+    expect(inHisVoice("沒關係，你是卡在哪一步呢？", PLAIN)).toBe("沒關係 你是卡在哪一步呢？");
+    expect(inHisVoice("好的 ， 那就這樣", PLAIN)).toBe("好的 那就這樣");
+    expect(inHisVoice("先這樣，", PLAIN)).toBe("先這樣");
+  });
+
+  it("leaves the comma that lists things, and everything in English", () => {
+    expect(inHisVoice("像回 email、回訊息、寫報表，這些都可以自動化", PLAIN)).toBe(
+      "像回 email、回訊息、寫報表 這些都可以自動化"
+    );
+    const english = "Sure, just follow step one, and you're set!";
+    expect(inHisVoice(english, PLAIN)).toBe(english);
+  });
+
+  it("takes every 哦 and 喔 out of a reply that may keep none", () => {
+    expect(inHisVoice("可以哦，照第一步做就好喔", PLAIN)).toBe("可以 照第一步做就好");
+  });
+
+  it("keeps one, the first, in the reply that may keep one", () => {
+    expect(inHisVoice("可以哦，照第一步做就好哦", WITH_OH)).toBe("可以哦 照第一步做就好");
+    expect(inHisVoice("不會不好意思啦，不用客氣～有問題都可以再問我哦", WITH_OH)).toBe(
+      "不會不好意思啦 不用客氣 有問題都可以再問我哦"
+    );
+  });
+
+  it("keeps the ～ in the reply that may keep it, and still no 哦", () => {
+    expect(inHisVoice("好的哦，那就好～之後有任何問題都歡迎來問我哦", WITH_TILDES)).toBe(
+      "好的 那就好～之後有任何問題都歡迎來問我"
+    );
+  });
+
+  it("takes nothing but 好的哦 and the commas from a reply the owner reads first", () => {
+    expect(inHisVoice("好的哦，可以哦～", KEEPS_ALL)).toBe("好的 可以哦～");
+  });
+
+  it("leaves the link under a line where it is", () => {
+    expect(
+      inHisVoice(
+        "這是 Google 文件版，香港也打得開哦～\nhttps://docs.google.com/document/d/1AbC/edit",
+        PLAIN
+      )
+    ).toBe("這是 Google 文件版 香港也打得開\nhttps://docs.google.com/document/d/1AbC/edit");
+  });
+
+  it("never touches a command, a path or a range", () => {
+    expect(
+      inHisVoice("把它放到 ~/.claude/skills/，再跑 npm install -g omniroute，大概等 3~5 分鐘", PLAIN)
+    ).toBe("把它放到 ~/.claude/skills/ 再跑 npm install -g omniroute 大概等 3~5 分鐘");
+  });
+
+  it("leaves a reply that already sounds like him exactly as it is", () => {
+    for (const line of ["好的 如果有任何問題都歡迎來問我", "不用客氣", "請問你是哪一步卡住了呢？可以截圖給我看嘛？"]) {
+      expect(inHisVoice(line, PLAIN)).toBe(line);
+    }
   });
 });
 

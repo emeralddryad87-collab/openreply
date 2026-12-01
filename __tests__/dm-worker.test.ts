@@ -1661,7 +1661,7 @@ describe("DM Worker — a campaign re-sent because the link never came", () => {
           "decrypted_token",
           "ig_456",
           "commenter_999",
-          "麻煩你先追蹤我～追蹤好了打「已追蹤」給我，我就把連結傳給你"
+          "麻煩你先追蹤我～追蹤好了打「已追蹤」給我 我就把連結傳給你"
         );
       }
     );

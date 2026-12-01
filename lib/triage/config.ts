@@ -18,7 +18,9 @@ export function parseTriageMode(value: unknown): TriageMode {
   return TRIAGE_MODES.includes(value as TriageMode) ? (value as TriageMode) : "off";
 }
 
-// The owner's own sentences for the situations whose reply is fixed. Since
+// The owner's own sentences for the situations whose reply is fixed. They are
+// written the way he wants every reply to sound since 2026-12-01: a space
+// where a pause would be, not a "，"; "好的", never "好的哦"; hardly a "哦". Since
 // 11-26 what is fixed is the meaning: where a model is at hand the words are
 // written for the message being answered (wording.ts), and these are what
 // goes out when there is no model or its line will not do. They are quoted
@@ -26,7 +28,7 @@ export function parseTriageMode(value: unknown): TriageMode {
 // two the same.
 export const CANNED_REPLIES = {
   // "no questions" / "all clear" / "got it"
-  no_problem: "好的哦，如果有任何問題都歡迎來問我~",
+  no_problem: "好的 如果有任何問題都歡迎來問我~",
   // The owner's wording (11-25): always followed by the invitation to ask.
   thanks: "不用客氣~ 有問題都可以問我",
   // The same thanks when the invitation to ask went out a moment ago: saying
@@ -34,34 +36,34 @@ export const CANNED_REPLIES = {
   thanks_short: "不用客氣~",
   // Someone whose Claude quota keeps running out: an offer, not a link. The
   // tutorial is sent only if they say yes.
-  quota_offer: "我有做過省額度的教學哦，如果要的話我可以把連結傳給你～",
+  quota_offer: "我有做過省額度的教學 如果要的話我可以把連結傳給你～",
   // "I do not know how to use it" / "it is hard", with no word about which part.
   stuck: "請問你是哪一步卡住了呢？可以截圖給我看嘛？",
   // Someone who has just subscribed to an AI tool and asks where to begin.
   where_to_start:
-    "你可以先想一下你現在目前遇到最麻煩可是又最繁雜的手頭工作，比如說 email reply 或者是回訊息，或者寫報表，其實這些都是可以用 Claude 自動化的",
+    "你可以先想一下你現在目前遇到最麻煩可是又最繁雜的手頭工作 比如說 email reply 或者是回訊息 或者寫報表 其實這些都是可以用 Claude 自動化的",
   // "Can I do this on my phone?" Every tutorial is done on a computer.
-  use_computer: "這個要用電腦才能做哦，手機目前沒辦法～",
+  use_computer: "這個要用電腦才能做 手機目前沒辦法～",
   // Said, as plain text, to someone who asks for their link again and does
   // not follow yet. Plain text because Instagram on a computer does not
   // show the buttons the campaign's own follow prompt relies on. Typing the
   // word back is what a tap on that button was.
-  follow_first: "麻煩你先追蹤我～追蹤好了打「已追蹤」給我，我就把連結傳給你",
+  follow_first: "麻煩你先追蹤我～追蹤好了打「已追蹤」給我 我就把連結傳給你",
   // Asked of someone whose link will not open. The pages are on claude.ai,
   // which does not open in Hong Kong, so the same link sent again would not
   // open either: the owner's rule (11-30) is to ask first (see region.ts).
   ask_region: "請問你人在香港嗎？",
   // Said to someone in Hong Kong, in front of the address of the Google Docs
   // copy of their page.
-  docs_link: "這是 Google 文件版，香港也打得開哦～",
+  docs_link: "這是 Google 文件版 香港也打得開～",
 } as const;
 
 // When someone asks whether an AI is replying: always say yes, and ask whether
 // they want the owner in person.
-export const AI_DISCLOSURE_REPLY = "是的，這是 AI 自動回覆哦～你是想找本人嗎？";
+export const AI_DISCLOSURE_REPLY = "是的 這是 AI 自動回覆～你是想找本人嗎？";
 
 // When someone asks for the owner in person, after the owner has been told.
-export const HANDOFF_REPLY = "好的，已經幫你轉給本人了～";
+export const HANDOFF_REPLY = "好的 已經幫你轉給本人了～";
 
 // AI-written answers go out as they are, with no "(auto-reply)" tag: the owner
 // asked for it to be dropped (11-25). Anyone who asks whether an AI is
@@ -143,10 +145,12 @@ export function getReplyDelaySecondsFor(hasAttachment: boolean): number {
 }
 
 /**
- * Of this many replies in a row, one may keep its "～". The owner's rule
- * (2026-12-01): not every reply ends in one. See withoutTildes.
+ * The replies an account sends are counted, and the count decides what a
+ * reply may carry (the owner's rules, 2026-12-01): of every three in a row,
+ * the first may keep its "～", the second may keep one "哦" or "喔", the third
+ * keeps neither. See inHisVoice in reply-text.ts.
  */
-export const TILDE_EVERY = 3;
+export const VOICE_CYCLE = 3;
 
 /**
  * How long "暫停 AI 回覆" holds when nobody presses "繼續 AI 回覆". Long enough

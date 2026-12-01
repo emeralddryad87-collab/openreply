@@ -262,16 +262,16 @@ describe("buildMessages", () => {
     it("carries the owner's standing answers, in the owner's wording", () => {
       expect(rules).toContain("【回覆指南】");
       expect(rules).toContain("## 常見問題");
-      expect(rules).toContain("免費版沒辦法哦，這個要用到 Claude Code，要 Pro 以上才有～");
-      expect(rules).toContain("Pro 就很夠用了哦，一個月 20 美金，真的常常用到上限再升級就好～");
-      expect(rules).toContain("可以哦，Windows 跟 Mac 都能用，只是要用電腦，手機目前沒辦法～");
+      expect(rules).toContain("免費版沒辦法 這個要用到 Claude Code 要 Pro 以上才有～");
+      expect(rules).toContain("Pro 就很夠用了 一個月 20 美金 真的常常用到上限再升級就好～");
+      expect(rules).toContain("可以哦 Windows 跟 Mac 都能用 只是要用電腦 手機目前沒辦法～");
       expect(rules).toContain("code.claude.com/docs/en/setup");
-      expect(rules).toContain("不會寫程式也可以哦，照著頁面一步一步複製貼上就好～");
+      expect(rules).toContain("不會寫程式也可以 照著頁面一步一步複製貼上就好～");
     });
 
     it("picks the free-plan wording by whether the page is about Claude Code", () => {
       expect(rules).toContain("先看對方拿到的頁面裡有沒有出現「Claude Code」這幾個字");
-      expect(rules).toContain("免費版沒辦法哦，要 Pro 以上才有～");
+      expect(rules).toContain("免費版沒辦法 要 Pro 以上才有～");
     });
 
     it("uses a standing answer only for the question it answers", () => {
@@ -645,7 +645,7 @@ describe("answerFromPages", () => {
     beforeEach(() => {
       mockAskClaude.mockReset();
       mockAskClaude.mockResolvedValue(
-        '{"category":"page_question","answer":"免費版沒辦法哦，要 Pro 以上才有～","reason":"常見問題"}'
+        '{"category":"page_question","answer":"免費版沒辦法 要 Pro 以上才有～","reason":"常見問題"}'
       );
       vi.stubEnv("ANTHROPIC_API_KEY", " sk-ant-test \n");
     });
@@ -656,7 +656,7 @@ describe("answerFromPages", () => {
 
       expect(await answerFromPages("免費版可以嗎", pages)).toEqual({
         category: "page_question",
-        answer: "免費版沒辦法哦，要 Pro 以上才有～",
+        answer: "免費版沒辦法 要 Pro 以上才有～",
         reason: "常見問題",
       });
       expect(fetchMock).not.toHaveBeenCalled();
