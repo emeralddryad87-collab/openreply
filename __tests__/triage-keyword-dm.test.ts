@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { mockPrisma, mockMode, mockOwnerActive, mockHandedOff, fakeRedis } = vi.hoisted(() => {
+const { mockPrisma, mockMode, mockOwnerActive, mockHandedOff, mockPaused, fakeRedis } = vi.hoisted(() => {
   const store = new Map<string, string>();
   return {
     mockOwnerActive: vi.fn(),
     mockHandedOff: vi.fn(),
+    mockPaused: vi.fn(),
     mockPrisma: {
       instagramAccount: { findUnique: vi.fn() },
       triagePage: { findMany: vi.fn() },
@@ -29,6 +30,7 @@ vi.mock("@/lib/triage/settings", () => ({ getTriageModeFor: mockMode }));
 vi.mock("@/lib/triage/state", () => ({
   ownerRepliedRecently: mockOwnerActive,
   handedOffRecently: mockHandedOff,
+  isPaused: mockPaused,
 }));
 
 import { findKeywordCampaign, keywordAsk } from "@/lib/triage/keyword-dm";
@@ -98,6 +100,7 @@ describe("findKeywordCampaign", () => {
     mockMode.mockResolvedValue("full");
     mockOwnerActive.mockResolvedValue(false);
     mockHandedOff.mockResolvedValue(false);
+    mockPaused.mockResolvedValue(false);
     mockPrisma.instagramAccount.findUnique.mockResolvedValue({ id: "acct_row" });
     mockPrisma.triagePage.findMany.mockResolvedValue([
       { url: "https://claude.ai/artifact/pdf", keywords: ["PDF"] },
@@ -156,6 +159,14 @@ describe("findKeywordCampaign", () => {
   it("stays out once the person has asked for the owner", async () => {
     mockHandedOff.mockResolvedValue(true);
     expect(await ask("PDF")).toBeNull();
+  });
+
+  // 2026-12-01: "暫停 AI 回覆" under the person's notice.
+  it("stays out for someone the owner paused", async () => {
+    mockPaused.mockResolvedValue(true);
+    expect(await ask("PDF")).toBeNull();
+    expect(mockPaused).toHaveBeenCalledWith("ig_1", "user_1");
+    expect(mockPrisma.automation.findMany).not.toHaveBeenCalled();
   });
 
   it("works in fixed-replies-only mode too", async () => {

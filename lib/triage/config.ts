@@ -142,6 +142,19 @@ export function getReplyDelaySecondsFor(hasAttachment: boolean): number {
   return Math.max(typed, ATTACHMENT_REPLY_DELAY_SECONDS);
 }
 
+/**
+ * Of this many replies in a row, one may keep its "～". The owner's rule
+ * (2026-12-01): not every reply ends in one. See withoutTildes.
+ */
+export const TILDE_EVERY = 3;
+
+/**
+ * How long "暫停 AI 回覆" holds when nobody presses "繼續 AI 回覆". Long enough
+ * to mean "until I say so": a real question from a paused person still
+ * reaches the owner as a notice, so nothing is lost by the pause being long.
+ */
+export const PAUSE_SECONDS = 30 * 24 * 60 * 60;
+
 /** After someone asks for the owner, send them nothing more for this long. */
 export const HANDOFF_QUIET_SECONDS = 24 * 60 * 60;
 

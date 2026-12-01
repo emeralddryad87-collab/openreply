@@ -29,7 +29,13 @@ import {
 } from "@/lib/meta/client";
 import { decryptToken } from "@/lib/meta/oauth";
 import { matchKeywords } from "@/lib/utils/keyword-matcher";
-import { claimTriage, resumeTriage, runTriage, type TriageInput } from "@/lib/triage";
+import {
+  answerHeldBack,
+  claimTriage,
+  resumeTriage,
+  runTriage,
+  type TriageInput,
+} from "@/lib/triage";
 import { CANNED_REPLIES, getReplyDelaySecondsFor } from "@/lib/triage/config";
 import { findKeywordCampaign } from "@/lib/triage/keyword-dm";
 import { markBotActivity, markOffered, releaseResend } from "@/lib/triage/state";
@@ -1329,8 +1335,15 @@ async function scheduleTriage(input: TriageInput): Promise<void> {
   }
 }
 
-/** The wait is over: act on a message claimed by scheduleTriage. */
+/**
+ * The wait is over: act on a message claimed by scheduleTriage. Or the owner
+ * handed a conversation back: answer what the person wrote meanwhile.
+ */
 async function processTriage(job: Job<ProcessTriageJob>): Promise<void> {
+  if (job.data.heldBack && job.data.heldBack.length > 0) {
+    await answerHeldBack(job.data.heldBack);
+    return;
+  }
   await resumeTriage(job.data.logId);
 }
 

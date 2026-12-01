@@ -153,6 +153,16 @@ Roll out in that order. The same panel shows what to check between steps:
   job can never send twice.
 - After the owner replies to someone by hand, nothing is sent to that person for
   24 hours. A real question from them in that time is still flagged to the owner.
+  The same holds for someone he paused from their notice, until he hands the
+  conversation back (see "Pausing the automatic replies for one person").
+- Not every reply ends in a "～" (the owner's rule, 12-01). His own sentences
+  nearly all do, so every reply the model wrote did too. A model cannot keep
+  to "now and then": each reply is written without knowing the last. So the
+  code counts: of every `TILDE_EVERY` (3) replies the account sends, the first
+  keeps its own, and the others go out without (`withoutTildes` in
+  `lib/triage/reply-text.ts`). Only the decorative ones are taken: a "~" in a
+  path or a command (`~/.claude`, `HEAD~1`) or next to a number ("3~5 天") is
+  left alone. The log and the notice show what was sent.
 - The same fixed line is not sent to the same person twice within 24 hours, so
   "了解" → line → "好的" → line cannot loop. (The AI disclosure is the exception:
   it is given every time it is asked for.)
@@ -382,7 +392,33 @@ itself (see above). It arrives under the notice with three buttons:
 | 修改 | the bot asks for the owner's own wording, with the draft shown ready to copy. What the owner replies to that message is sent in place of the draft. |
 | 不用回 | drops the draft. Nothing is sent. |
 
-Afterwards the notice shows what went out and the buttons are gone:
+### Pausing the automatic replies for one person
+
+Every notice has one more button, under the draft's when there is a draft. It
+is about the person, not about a message (the owner's wish, 12-01):
+
+| Button | What it does |
+|---|---|
+| 暫停 AI 回覆 | nothing automatic is sent to this person any more, for thirty days or until the other button is pressed. A real question from them still arrives as a notice. Shown while the automatic replies look after the person. |
+| 繼續 AI 回覆 | the conversation is handed back: the pause, the 24 hours after a hand-typed reply and the 24 hours after "I want the owner" are all lifted. What the person wrote meanwhile and nobody has answered is answered now, as one turn. Shown while the automatic replies are quiet for the person, whatever the reason. |
+
+A tap is written into the notice (`⏸ 你按了暫停…`, `▶️ 你按了繼續…`) and the button
+turns over. One tap is enough for either.
+
+"Nobody has answered" is read off what is known (`lib/triage/held-back.ts`):
+messages logged as skipped since the owner's last hand-typed reply to that
+person, since the last reply sent from here, and inside Instagram's 24 hours.
+A message the model already looked at and left to the owner is not looked at
+again. The turn that answers them is an ordinary one, with every check a turn
+makes (the mode, the day's limit, whose the message is); it runs as a job on
+the worker, so a tap never waits for the model. A picture whose address has
+aged out (half an hour) cannot be looked at any more, and the owner is told
+so. A tap on 繼續 that arrives late, because the worker was restarting, is not
+acted on: the owner is asked to tap again.
+
+A notice that Telegram will not take with its buttons is sent without them.
+
+Afterwards the notice shows what went out and the draft's buttons are gone:
 
     IG 私訊已回：some_fan
     15:53「可以再給我一次連結嗎」

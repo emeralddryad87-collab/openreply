@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/db/client";
 import { sendDirectMessage } from "@/lib/meta/client";
 import { decryptToken } from "@/lib/meta/oauth";
+import { TRIAGE_JOB_NAME, getDMQueue } from "@/lib/queue/client";
 import {
   DM_CHAR_LIMIT,
   DRAFT_SEND_WINDOW_SECONDS,
@@ -8,13 +9,23 @@ import {
   getNotifyConfig,
 } from "@/lib/triage/config";
 import { dropPendingDrafts } from "@/lib/triage/draft-store";
-import { draftKeyboard, noticeName, telegram, updateNotice } from "@/lib/triage/notify";
+import { claimHeldBack } from "@/lib/triage/held-back";
+import {
+  draftKeyboard,
+  keyboardFor,
+  noticeName,
+  pauseButton,
+  telegram,
+  updateNotice,
+} from "@/lib/triage/notify";
 import {
   clearAskedHuman,
   getEditPrompt,
   getNoticeThread,
   markBotActivity,
   markOffered,
+  markPaused,
+  resumeAutomatic,
   saveEditPrompt,
   type NoticeLine,
 } from "@/lib/triage/state";
@@ -30,6 +41,14 @@ import {
  *   修改      the bot asks for the owner's own wording; their reply to that
  *             message is sent in place of the draft
  *   不用回    drops the draft
+ *
+ * Every notice has one more button, about the person and not about a draft:
+ *
+ *   暫停 AI 回覆   nothing automatic is sent to this person any more
+ *   繼續 AI 回覆   the conversation is the automatic replies' again — also for
+ *                  someone the owner answered by hand, or who asked for him —
+ *                  and what the person wrote meanwhile, and nobody has
+ *                  answered, is answered now
  *
  * Guard rails:
  *   - Only the chat the notices go to may act. A tap or a message from any
@@ -72,7 +91,7 @@ export interface TelegramUpdate {
   };
 }
 
-const CALLBACK = /^t:([synex]):([A-Za-z0-9]{8,40})$/;
+const CALLBACK = /^t:([synexpr]):([A-Za-z0-9]{8,40})$/;
 // A typed reply that reaches us later than this is not sent: too much may have
 // happened in the conversation since.
 const LATE_REPLY_SECONDS = 5 * 60;
@@ -89,7 +108,15 @@ const SAY = {
   lateReply: "這則回覆隔太久才收到，沒有發出去。要發的話請再回覆一次上面那則。",
   noToken: "這個帳號沒有可用的 Instagram 授權",
   cannotAsk: "現在沒辦法開修改，請再按一次。",
+  paused: "已暫停：AI 先不回這個人。要恢復就按「繼續 AI 回覆」。",
+  resumed: "已交還給 AI。他沒有還沒回的訊息，之後他再傳，AI 就會回。",
+  resumedNotAnswered: "已交還給 AI，可是他之前那幾則沒辦法馬上補回，請你直接到 IG 回他。",
+  tapAgainToResume: "系統剛重新啟動，為了避免誤發，請再按一次「繼續 AI 回覆」。",
+  unknownPerson: "找不到這則訊息的紀錄了，沒有變更。",
 } as const;
+
+const resumedAnswering = (count: number) =>
+  `已交還給 AI，它現在會回他還沒人回的 ${count} 則訊息。`;
 
 const notSent = (why: string) => `沒送出去：${why}。請直接到 IG 回。`;
 
@@ -235,6 +262,34 @@ function settleNotice(
   }));
 }
 
+/**
+ * Have the live worker answer, as one turn, the rows claimHeldBack took.
+ * False when that could not be arranged: the rows are then put back as they
+ * were, so that none is left waiting for a turn that will not come.
+ */
+async function queueHeldBack(instagramAccountId: string, logIds: string[]): Promise<boolean> {
+  const last = logIds[logIds.length - 1];
+  try {
+    await getDMQueue().add(
+      TRIAGE_JOB_NAME,
+      { instagramAccountId, logId: last, heldBack: logIds },
+      // One attempt: triage never retries, so that it can never answer twice.
+      { jobId: `triage_back_${last}`, attempts: 1 }
+    );
+    return true;
+  } catch (error) {
+    const name = error instanceof Error ? error.name : "Error";
+    console.error(`[Triage] Could not queue a hand-back (${name})`);
+    await prisma.triageLog
+      .updateMany({
+        where: { id: { in: logIds }, action: "PENDING" },
+        data: { category: "other", action: "SKIPPED_OWNER_ACTIVE", reason: SAY.resumedNotAnswered },
+      })
+      .catch(() => null);
+    return false;
+  }
+}
+
 async function onButton(
   query: NonNullable<TelegramUpdate["callback_query"]>,
   token: string,
@@ -260,7 +315,7 @@ async function onButton(
       ...(alert ? { show_alert: true } : {}),
     });
   // With no keyboard given, the buttons are removed from the tapped message.
-  const setButtons = (keyboard?: ReturnType<typeof draftKeyboard>) =>
+  const setButtons = (keyboard?: { inline_keyboard: unknown[][] } | null) =>
     telegram(token, "editMessageReplyMarkup", {
       chat_id: chatId,
       message_id: pressedMessageId,
@@ -288,6 +343,59 @@ async function onButton(
       senderId: row.senderId,
     };
   };
+
+  // The pause button is about the person, not about a draft.
+  if (op === "p" || op === "r") {
+    const about = await prisma.triageLog.findUnique({
+      where: { id: logId },
+      select: { senderId: true, instagramAccount: { select: { instagramId: true } } },
+    });
+    if (!about) {
+      await answer(SAY.unknownPerson, true);
+      return;
+    }
+    const person = {
+      instagramAccountId: about.instagramAccount.instagramId,
+      senderId: about.senderId,
+    };
+    // The tap is written into the notice, and the button under it turned
+    // over. A notice that has aged out cannot be redrawn: the button that was
+    // tapped is then turned over where it stands.
+    const redraw = async (kind: "paused" | "resumed") => {
+      const redrawn = await updateNotice(person.instagramAccountId, person.senderId, (thread) => ({
+        ...thread,
+        logId: thread.logId ?? logId,
+        lines: [...thread.lines, { at: Date.now(), text: "", kind }].slice(-NOTICE_MAX_LINES),
+      }));
+      if (redrawn !== pressedMessageId) {
+        await setButtons({ inline_keyboard: [[pauseButton(logId, kind === "paused")]] });
+      }
+    };
+
+    if (op === "p") {
+      await markPaused(person.instagramAccountId, person.senderId);
+      await redraw("paused");
+      await answer(SAY.paused);
+      return;
+    }
+
+    // Handing back makes the model answer a real person at once. A tap that
+    // waited while the worker was away is not acted on: asked again, the
+    // owner decides with the conversation as it is now.
+    if (late) {
+      await answer(SAY.tapAgainToResume, true);
+      return;
+    }
+    const ownerRepliedAt = await resumeAutomatic(person.instagramAccountId, person.senderId);
+    const heldBack = await claimHeldBack(person, ownerRepliedAt);
+    const answering =
+      heldBack.length > 0 && (await queueHeldBack(person.instagramAccountId, heldBack));
+    await redraw("resumed");
+    if (heldBack.length === 0) await answer(SAY.resumed);
+    else if (answering) await answer(resumedAnswering(heldBack.length));
+    else await answer(SAY.resumedNotAnswered, true);
+    return;
+  }
 
   if (op === "y") {
     if (late) {
@@ -318,14 +426,27 @@ async function onButton(
     return;
   }
 
+  // The draft's buttons at a stage, with the pause button kept under them.
+  const draftButtons = async (stage: "ask" | "confirm") => {
+    const shown = await getNoticeThread(draft.instagramAccountId, draft.senderId);
+    return (
+      (await keyboardFor(
+        draft.instagramAccountId,
+        draft.senderId,
+        { logId, stage },
+        shown?.logId
+      )) ?? draftKeyboard(logId, stage)
+    );
+  };
+
   if (op === "s") {
-    await setButtons(draftKeyboard(logId, "confirm"));
+    await setButtons(await draftButtons("confirm"));
     await answer(SAY.confirm);
     return;
   }
 
   if (op === "n") {
-    await setButtons(draftKeyboard(logId));
+    await setButtons(await draftButtons("ask"));
     await answer();
     return;
   }

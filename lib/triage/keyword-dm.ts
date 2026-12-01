@@ -1,7 +1,7 @@
 import { prisma } from "@/lib/db/client";
 import { getRedisConnection } from "@/lib/queue/client";
 import { getTriageModeFor } from "@/lib/triage/settings";
-import { handedOffRecently, ownerRepliedRecently } from "@/lib/triage/state";
+import { handedOffRecently, isPaused, ownerRepliedRecently } from "@/lib/triage/state";
 
 /**
  * A campaign keyword sent as a DM.
@@ -108,11 +108,12 @@ export async function findKeywordCampaign(input: {
     if (!account) return null;
 
     // The conversation is the owner's: stay out, as triage does.
-    const [ownerActive, handedOff] = await Promise.all([
+    const [ownerActive, handedOff, paused] = await Promise.all([
       ownerRepliedRecently(instagramAccountId, senderId),
       handedOffRecently(instagramAccountId, senderId),
+      isPaused(instagramAccountId, senderId),
     ]);
-    if (ownerActive || handedOff) return null;
+    if (ownerActive || handedOff || paused) return null;
 
     const pages = await prisma.triagePage.findMany({
       where: { instagramAccountId: account.id, keywords: { isEmpty: false } },

@@ -52,6 +52,40 @@ export function promisesLink(text: string): boolean {
   return PROMISES_A_LINK.some((pattern) => pattern.test(text));
 }
 
+// A "～" at the end of a line is how the owner writes, and every sentence he
+// gave as an example has one, so every reply the model wrote had one too. His
+// rule (2026-12-01): not every reply. The model cannot keep to "now and
+// then": each reply is written without knowing the last. So the code decides
+// which replies may keep theirs (see takeTildeTurn), and this takes them out
+// of the others.
+//
+// Only the decorative ones go. A "~" that is part of a path or a command
+// ("~/.claude", "HEAD~1"), or stands between or before numbers ("3~5 天",
+// "~20 美金"), means something and stays.
+const TILDES = /[~～〜]+[ \t]*/gu;
+const PUNCTUATION = /[，。、！？；：,.!?;:）)」』\n]/u;
+
+/** The text without the "～" that only decorate the end of a phrase. */
+export function withoutTildes(text: string): string {
+  return text.replace(TILDES, (match: string, offset: number, whole: string) => {
+    const before = whole[offset - 1] ?? "";
+    const after = whole[offset + match.length] ?? "";
+    const marks = match.trimEnd();
+    // A range, or "about": the number behind it gives it its meaning.
+    if (/[0-9０-９]/.test(after) && marks.length === match.length) return match;
+    // A path or a command. Only the ASCII form is ever part of one.
+    if (marks === "~" && marks.length === match.length) {
+      if (/[A-Za-z0-9/._-]/.test(after) || /[A-Za-z0-9/]/.test(before)) return match;
+    }
+    // At the end, or in front of punctuation that closes the phrase anyway.
+    if (!after || PUNCTUATION.test(after)) return "";
+    // In front of nothing to separate from.
+    if (!before || PUNCTUATION.test(before) || /\s/.test(before)) return "";
+    // Between two phrases, where it stood for a pause.
+    return "，";
+  });
+}
+
 /** Whether the text holds characters only simplified Chinese uses. */
 export function hasSimplified(text: string): boolean {
   return SIMPLIFIED_ONLY.test(text);

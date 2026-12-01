@@ -11,7 +11,9 @@ import {
   NOTIFY_COOLDOWN_SECONDS,
   OFFER_SECONDS,
   OWNER_QUIET_SECONDS,
+  PAUSE_SECONDS,
   RESEND_ONCE_SECONDS,
+  TILDE_EVERY,
 } from "@/lib/triage/config";
 
 /**
@@ -93,6 +95,18 @@ export async function ownerRepliedRecently(
   userId: string
 ): Promise<boolean> {
   return (await getRedisConnection().exists(ownerKey(accountId, userId))) === 1;
+}
+
+const tildeKey = (accountId: string) => `triage:tilde:${accountId}`;
+
+/**
+ * Whether the reply about to go out is one that may keep its "～": the first
+ * of every TILDE_EVERY this account sends, counted across everyone it replies
+ * to, because that is how the owner sees them arrive.
+ */
+export async function takeTildeTurn(accountId: string): Promise<boolean> {
+  const sent = await getRedisConnection().incr(tildeKey(accountId));
+  return sent % TILDE_EVERY === 1;
 }
 
 const askedHumanKey = (accountId: string, userId: string) =>
@@ -253,6 +267,59 @@ export async function handedOffRecently(accountId: string, userId: string): Prom
   return (await getRedisConnection().exists(handoffKey(accountId, userId))) === 1;
 }
 
+const pausedKey = (accountId: string, userId: string) =>
+  `triage:paused:${accountId}:${userId}`;
+
+/**
+ * The owner pressed "暫停 AI 回覆" under this person's notice. Nothing
+ * automatic is sent to them until he presses "繼續 AI 回覆" (resumeAutomatic).
+ */
+export async function markPaused(accountId: string, userId: string): Promise<void> {
+  await getRedisConnection().set(
+    pausedKey(accountId, userId),
+    String(Date.now()),
+    "EX",
+    PAUSE_SECONDS
+  );
+}
+
+export async function isPaused(accountId: string, userId: string): Promise<boolean> {
+  return (await getRedisConnection().exists(pausedKey(accountId, userId))) === 1;
+}
+
+/**
+ * Whether nothing automatic is sent to this person right now, whatever the
+ * reason: paused from the notice, answered by hand in the last day, or asked
+ * for the owner. It decides which of the two buttons a notice shows.
+ */
+export async function isQuietFor(accountId: string, userId: string): Promise<boolean> {
+  const redis = getRedisConnection();
+  const [paused, ownerActive, handedOff] = await Promise.all([
+    redis.exists(pausedKey(accountId, userId)),
+    redis.exists(ownerKey(accountId, userId)),
+    redis.exists(handoffKey(accountId, userId)),
+  ]);
+  return paused === 1 || ownerActive === 1 || handedOff === 1;
+}
+
+/**
+ * Hand the conversation back to the automatic replies: every reason to stay
+ * quiet for this person is taken away. Returns when the owner's last
+ * hand-typed reply to them was seen, in ms, or null when none is on record —
+ * what came before it he has answered himself (see held-back.ts).
+ */
+export async function resumeAutomatic(
+  accountId: string,
+  userId: string
+): Promise<number | null> {
+  const redis = getRedisConnection();
+  const repliedAt = Number(await redis.get(ownerKey(accountId, userId)));
+  await redis.del(pausedKey(accountId, userId));
+  await redis.del(ownerKey(accountId, userId));
+  await redis.del(handoffKey(accountId, userId));
+  return Number.isFinite(repliedAt) && repliedAt > 0 ? repliedAt : null;
+}
+
 const noticeKey = (accountId: string, userId: string) =>
   `triage:notice:${accountId}:${userId}`;
 
@@ -264,9 +331,11 @@ export interface NoticeLine {
    * Unset for a message from the sender. "out" is a reply the owner sent from
    * the notice; "failed" is one Instagram did not accept. "auto" is a reply
    * the model wrote and sent by itself, "did" is something done without
-   * words (a link sent again), and "saw" is what a picture showed.
+   * words (a link sent again), and "saw" is what a picture showed. "paused"
+   * and "resumed" are the owner's own taps on the button under the notice;
+   * their text is empty.
    */
-  kind?: "out" | "failed" | "auto" | "did" | "saw";
+  kind?: "out" | "failed" | "auto" | "did" | "saw" | "paused" | "resumed";
 }
 
 /** A reply written for the owner to approve: which log row holds it, and its text. */
@@ -290,6 +359,12 @@ export interface NoticeThread {
   senderName?: string | null;
   /** The draft waiting for the owner's decision, if there is one. */
   draft?: NoticeDraft | null;
+  /**
+   * The newest log row of this person: what the pause button under the notice
+   * carries, so that a tap is known to be about them. Without it the notice
+   * has no such button.
+   */
+  logId?: string | null;
 }
 
 export async function getNoticeThread(

@@ -36,6 +36,7 @@ import {
   saysWontOpen,
 } from "@/lib/triage/region";
 import { writeReply } from "@/lib/triage/reply";
+import { withoutTildes } from "@/lib/triage/reply-text";
 import type { NoticeDraft } from "@/lib/triage/state";
 import {
   claimResend,
@@ -45,6 +46,7 @@ import {
   getAttachmentUrls,
   getOffered,
   handedOffRecently,
+  isPaused,
   markAskedHuman,
   markAskedRegion,
   markBotActivity,
@@ -52,6 +54,7 @@ import {
   markOffered,
   ownerRepliedRecently,
   saveAttachmentUrls,
+  takeTildeTurn,
   wasAskedHuman,
   wasAskedRegion,
 } from "@/lib/triage/state";
@@ -126,8 +129,10 @@ import { originalLine, writeLine, type LineKind } from "@/lib/triage/wording";
  *   - Each message is claimed with a log row before anything is sent, so it
  *     can be handled at most once even if the job runs twice.
  *   - If the owner replied by hand in the last 24h, or the sender asked for the
- *     owner, nothing is sent to that person; a real question from them is
- *     still flagged to the owner.
+ *     owner, or the owner pressed "暫停 AI 回覆" under their notice, nothing is
+ *     sent to that person; a real question from them is still flagged to the
+ *     owner. "繼續 AI 回覆" hands the conversation back, and what they wrote
+ *     meanwhile is answered then (answerHeldBack).
  *   - The same kind of fixed line is not sent to the same person twice within
  *     24h, and "yes, this is an AI" is not said twice in a row.
  *   - A person gets at most N automatic replies per 24h.
@@ -178,6 +183,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const REASON = {
   ack: "只是回應一聲",
   ownerActive: "你 24 小時內親手回過這個人，沒有自動回",
+  paused: "你按了「暫停 AI 回覆」，這個人先不自動回",
   handedOff: "對方說要找本人，已經通知過你，這段時間不自動回",
   cap: "今天自動回這個人的次數到上限了",
   repeated: "同一句 24 小時內回過這個人了，不重複",
@@ -599,6 +605,70 @@ async function resume(logId: string): Promise<TriageOutcome | null> {
   });
 }
 
+/**
+ * Answer, as one turn, what a person wrote while the automatic replies were
+ * held back for them. `logIds` are the rows claimHeldBack took (held-back.ts),
+ * oldest first; only those still waiting are answered. Everything a turn
+ * checks is checked here too: the mode, the day's limit, whose the message
+ * is. A picture whose address has aged out cannot be looked at any more, and
+ * the owner is told so. Never throws.
+ */
+export async function answerHeldBack(logIds: string[]): Promise<TriageOutcome | null> {
+  try {
+    const rows = await prisma.triageLog.findMany({
+      where: { id: { in: logIds }, action: "PENDING" },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      select: {
+        id: true,
+        senderId: true,
+        messageText: true,
+        createdAt: true,
+        instagramAccount: { select: { instagramId: true } },
+      },
+    });
+    const last = rows[rows.length - 1];
+    if (!last) return null;
+    // One person's conversation, whatever was asked for.
+    const turn = rows.filter((row) => row.senderId === last.senderId);
+
+    const prepared = await prepare(last.instagramAccount.instagramId, last.senderId);
+    if (!prepared) {
+      // Switched off, or the person is no longer one triage looks after.
+      await prisma.triageLog.updateMany({
+        where: { id: { in: turn.map((row) => row.id) }, action: "PENDING" },
+        data: { category: "other", action: "IGNORED", reason: REASON.switchedOff },
+      });
+      return null;
+    }
+
+    const kindOf = (row: { messageText: string }) => KIND_OF_LABEL.get(row.messageText.trim());
+    const imageUrls = (
+      await Promise.all(
+        turn
+          .filter((row) => kindOf(row) === "image")
+          .map((row) => getAttachmentUrls(row.id).catch((): string[] => []))
+      )
+    ).flat();
+    const texts = turn.map((row) => row.messageText);
+    return await handle({
+      prepared,
+      senderId: last.senderId,
+      logId: last.id,
+      claimedAt: last.createdAt,
+      messageText: texts.join("\n"),
+      shownText: texts.join(" ／ "),
+      attachmentKinds: turn.flatMap((row) => kindOf(row) ?? []),
+      imageUrls,
+      batchIds: turn.slice(0, -1).map((row) => row.id),
+      // Nothing else would come back for these rows: this turn answers them.
+      canYield: false,
+    });
+  } catch (error) {
+    console.error("[Triage] Unexpected failure:", error);
+    return null;
+  }
+}
+
 async function handle(claimed: Claimed): Promise<TriageOutcome> {
   const { prepared, senderId, logId, claimedAt, messageText, shownText, batchIds } = claimed;
   const { attachmentKinds, imageUrls, canYield } = claimed;
@@ -690,6 +760,8 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
         senderName,
         messageText: shownText,
         reason,
+        // The row the pause button under the notice points at.
+        logId,
         ...(options.draft === undefined ? {} : { draft: options.draft }),
         ...(options.handled ? { handled: options.handled } : {}),
         ...(options.seen ? { seen: options.seen } : {}),
@@ -800,22 +872,27 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
   // pleasantry would be passed over in silence, these are not.
   const pleasantry = canned !== null && canned !== "missing_link" && canned !== "followed";
 
-  const [ownerActive, handedOff, askedHuman, askedRegion] = await Promise.all([
+  const [ownerActive, handedOff, askedHuman, askedRegion, paused] = await Promise.all([
     ownerRepliedRecently(account.instagramId, senderId),
     handedOffRecently(account.instagramId, senderId),
     wasAskedHuman(account.instagramId, senderId),
     wasAskedRegion(account.instagramId, senderId),
+    isPaused(account.instagramId, senderId),
   ]);
 
   // The conversation is the owner's — they replied by hand, or the sender
   // asked for them. Nothing automatic is sent. A message that is more than a
   // pleasantry is still flagged, so a follow-up question does not get buried
   // under newer DMs.
-  if (ownerActive || handedOff) {
-    const reason = ownerActive ? REASON.ownerActive : REASON.handedOff;
-    if (ownerActive) {
-      // The owner is answering by hand, so a draft written before that no
-      // longer fits: it is dropped, and taken off the notice.
+  if (ownerActive || handedOff || paused) {
+    const reason = ownerActive
+      ? REASON.ownerActive
+      : paused
+        ? REASON.paused
+        : REASON.handedOff;
+    if (ownerActive || paused) {
+      // The owner is answering by hand, or has said he will: a draft written
+      // before that no longer fits. It is dropped, and taken off the notice.
       await dropDrafts();
       if (!pleasantry) await tellOwner(reason, { draft: null });
     } else if (!pleasantry) {
@@ -852,6 +929,16 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
     if (mode === "dry_run") {
       return record(category, "DRY_RUN", { ...extra, replyText });
     }
+    // The owner's rule (12-01): not every reply ends in a "～". One in a few
+    // keeps its own; the others go out without (see withoutTildes). When the
+    // count cannot be read, the reply goes out as it was written.
+    let keepsTildes = true;
+    try {
+      keepsTildes = (await takeTildeTurn(account.instagramId)) !== false;
+    } catch (error) {
+      console.error("[Triage] Could not count the reply:", error);
+    }
+    const text = keepsTildes ? replyText : withoutTildes(replyText);
     try {
       if (!account.accessToken) throw new Error(REASON.noToken);
       // So the echo of this reply is recognised as ours, not as the owner
@@ -861,16 +948,16 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
         decryptToken(account.accessToken),
         account.instagramId,
         senderId,
-        replyText
+        text
       );
     } catch (error) {
       return record(category, "FAILED", {
         ...extra,
-        replyText,
+        replyText: text,
         reason: error instanceof Error ? error.message.slice(0, 300) : REASON.sendFailed,
       });
     }
-    return record(category, "REPLIED", { ...extra, replyText });
+    return record(category, "REPLIED", { ...extra, replyText: text });
   };
 
   // Send a line whose meaning is fixed. Its words are written for this
@@ -1015,13 +1102,15 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
   // for the same person a minute ago, and from here on the conversation is
   // the owner's.
   const handOff = async (reason: string): Promise<TriageOutcome> => {
-    // From here the owner has been told: the turn finishes (see `overtaken`).
+    // From here the conversation is the owner's: the turn finishes (see
+    // `overtaken`). The mark is set before he is told, so that the notice is
+    // drawn with the button that hands the conversation back.
     committed = true;
-    await tellOwner(reason, { ring: true });
     if (mode !== "dry_run") {
       await markHandoff(account.instagramId, senderId);
       await clearAskedHuman(account.instagramId, senderId);
     }
+    await tellOwner(reason, { ring: true });
     return sayOnce("wants_human", "handoff", reason, "owner-already-told");
   };
 
@@ -1273,7 +1362,11 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
         await clearAskedHuman(account.instagramId, senderId);
         await clearAskedRegion(account.instagramId, senderId);
       }
-      await tellOwner(why, { seen, handled: { kind: "auto", text: written.reply } });
+      // What went out, which may be the reply without its "～".
+      await tellOwner(why, {
+        seen,
+        handled: { kind: "auto", text: outcome.replyText ?? written.reply },
+      });
     } else if (outcome.action === "FAILED") {
       // Nobody approved this reply, so nobody would know it never arrived.
       await tellOwner(REASON.replyNotSent, { seen });

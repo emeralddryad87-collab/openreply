@@ -8,6 +8,7 @@ import {
 import {
   claimNotifySlot,
   getNoticeThread,
+  isQuietFor,
   saveNoticeThread,
   type NoticeDraft,
   type NoticeLine,
@@ -38,6 +39,10 @@ import {
  * A notice may carry a draft reply. It is shown under the person's messages
  * with buttons to send it, replace it or drop it; what the owner then sends is
  * added to the same notice (see owner-actions.ts for what the buttons do).
+ *
+ * Every notice has one more button, for the person it is about: "暫停 AI 回覆"
+ * while the automatic replies look after them, "繼續 AI 回覆" while they do
+ * not (the owner's wish, 2026-12-01).
  */
 
 /** What was answered or done already, shown under the person's message. */
@@ -63,6 +68,11 @@ export interface EscalationNotice {
   handled?: Handled;
   /** What the picture the person sent shows, in a sentence. */
   seen?: string;
+  /**
+   * The log row of the message the notice is about. With it the notice gets
+   * the button that pauses or resumes the automatic replies for this person.
+   */
+  logId?: string;
 }
 
 const IG_USERNAME = /^[A-Za-z0-9._]{1,30}$/;
@@ -97,8 +107,13 @@ function renderLine(line: NoticeLine): string {
   if (line.kind === "did") return `${clock(line.at)} 🤖 ${text}`;
   if (line.kind === "saw") return `${clock(line.at)} 🖼 圖片內容：${text}`;
   if (line.kind === "failed") return `${clock(line.at)} ⚠️ 沒送出去「${text}」`;
+  if (line.kind === "paused") return `${clock(line.at)} ⏸ 你按了暫停：AI 先不回這個人`;
+  if (line.kind === "resumed") return `${clock(line.at)} ▶️ 你按了繼續：交還給 AI`;
   return `${clock(line.at)}「${text}」`;
 }
+
+/** A tap on the pause button, written into the notice. It is not part of the conversation. */
+const isTap = (line: NoticeLine) => line.kind === "paused" || line.kind === "resumed";
 
 /**
  * One person's messages as a single notice: who, each message with its time,
@@ -119,7 +134,7 @@ export function formatNotice(
   // A notice asks while a draft is waiting, or while the person's message is
   // the last thing in it. Once a reply is — the owner's, or the model's — it
   // only tells.
-  const lastKind = lines.at(-1)?.kind;
+  const lastKind = lines.filter((line) => !isTap(line)).at(-1)?.kind;
   const state = draft
     ? "IG 私訊需要你回"
     : lastKind === "out"
@@ -158,6 +173,49 @@ export function draftKeyboard(logId: string, stage: "ask" | "confirm" = "ask") {
         : [button("送出", "s"), button("修改", "e"), button("不用回", "x")],
     ],
   };
+}
+
+/**
+ * The button that pauses the automatic replies for one person, or hands the
+ * conversation back to them. It carries the id of a log row of that person,
+ * which is how a tap is known to be about them and nobody else.
+ */
+export function pauseButton(logId: string, quiet: boolean) {
+  return quiet
+    ? { text: "繼續 AI 回覆", callback_data: `t:r:${logId}` }
+    : { text: "暫停 AI 回覆", callback_data: `t:p:${logId}` };
+}
+
+/**
+ * Everything under a notice: the draft's buttons when a draft is waiting, and
+ * under them the pause button when the person is known. Null when there is
+ * nothing to show.
+ */
+export function noticeKeyboard(
+  draft: { logId: string; stage?: "ask" | "confirm" } | null,
+  pause: { logId: string; quiet: boolean } | null
+) {
+  const rows = [
+    ...(draft ? draftKeyboard(draft.logId, draft.stage ?? "ask").inline_keyboard : []),
+    ...(pause ? [[pauseButton(pause.logId, pause.quiet)]] : []),
+  ];
+  return rows.length > 0 ? { inline_keyboard: rows } : null;
+}
+
+/**
+ * The keyboard for a person's notice as things stand now. Whether the
+ * automatic replies are quiet for them is read at the moment of drawing.
+ */
+export async function keyboardFor(
+  instagramAccountId: string,
+  senderId: string,
+  draft: { logId: string; stage?: "ask" | "confirm" } | null,
+  pauseLogId: string | null | undefined
+) {
+  const pause = pauseLogId
+    ? { logId: pauseLogId, quiet: await isQuietFor(instagramAccountId, senderId) }
+    : null;
+  return noticeKeyboard(draft, pause);
 }
 
 export type TelegramMethod =
@@ -229,8 +287,17 @@ async function notifyTelegram(
   const quiet = Boolean(notice.handled) && !ring;
   let draft = draftToShow(notice.draft, thread?.draft ?? null);
   const text = formatNotice(notice, lines, draft);
-  // Without a draft the request is exactly what it was before drafts existed.
-  const buttons = draft ? { reply_markup: draftKeyboard(draft.logId) } : {};
+  // The newest row of this person the notice knows of: what the pause button
+  // points at. A notice sent without one keeps the row it had.
+  const pauseLogId = notice.logId ?? thread?.logId ?? null;
+  const keyboard = await keyboardFor(
+    notice.instagramAccountId,
+    notice.senderId,
+    draft ? { logId: draft.logId } : null,
+    pauseLogId
+  );
+  // With neither a draft nor a known row, the request carries no buttons.
+  const buttons = keyboard ? { reply_markup: keyboard } : {};
 
   // The phone rang for this person a moment ago: add the new line to the
   // message that is already in the chat, quietly.
@@ -250,6 +317,7 @@ async function notifyTelegram(
         lines,
         senderName: notice.senderName,
         draft,
+        logId: pauseLogId,
       });
       return true;
     }
@@ -263,15 +331,16 @@ async function notifyTelegram(
     ...(quiet ? { disable_notification: true } : {}),
     ...buttons,
   });
-  if (!sent && draft) {
-    // The notice matters more than its draft. If Telegram will not take it
-    // with the draft and buttons, it goes out as the plain notice it was
-    // before drafts existed.
+  if (!sent && keyboard) {
+    // The notice matters more than what hangs under it. If Telegram will
+    // not take it with a draft or a button, it goes out as the plain notice
+    // it was before either existed.
     draft = null;
     sent = await telegram(token, "sendMessage", {
       chat_id: chatId,
       text: formatNotice(notice, lines, null),
       disable_web_page_preview: true,
+      ...(quiet ? { disable_notification: true } : {}),
     });
   }
   if (!sent) return false;
@@ -293,6 +362,7 @@ async function notifyTelegram(
       lines,
       senderName: notice.senderName,
       draft,
+      logId: pauseLogId,
     });
   }
   return true;
@@ -322,12 +392,18 @@ export async function updateNotice(
   await saveNoticeThread(instagramAccountId, senderId, next);
 
   // Leaving reply_markup out of an edit takes the buttons away with it.
+  const keyboard = await keyboardFor(
+    instagramAccountId,
+    senderId,
+    draft ? { logId: draft.logId } : null,
+    next.logId
+  );
   const edited = await telegram(telegramBotToken, "editMessageText", {
     chat_id: telegramChatId,
     message_id: next.messageId,
     text: formatNotice({ senderName: next.senderName, senderId }, next.lines, draft),
     disable_web_page_preview: true,
-    ...(draft ? { reply_markup: draftKeyboard(draft.logId) } : {}),
+    ...(keyboard ? { reply_markup: keyboard } : {}),
   });
   return edited ? next.messageId : null;
 }

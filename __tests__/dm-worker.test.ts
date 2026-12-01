@@ -133,6 +133,7 @@ const {
   mockRunTriage,
   mockClaimTriage,
   mockResumeTriage,
+  mockAnswerHeldBack,
   mockMarkBotActivity,
   mockMarkOffered,
   mockReleaseResend,
@@ -141,6 +142,7 @@ const {
   mockRunTriage: vi.fn(),
   mockClaimTriage: vi.fn(async () => null as { logId: string } | null),
   mockResumeTriage: vi.fn(),
+  mockAnswerHeldBack: vi.fn(),
   mockMarkBotActivity: vi.fn(),
   mockMarkOffered: vi.fn(),
   mockReleaseResend: vi.fn(),
@@ -151,6 +153,7 @@ vi.mock("@/lib/triage", () => ({
   runTriage: mockRunTriage,
   claimTriage: mockClaimTriage,
   resumeTriage: mockResumeTriage,
+  answerHeldBack: mockAnswerHeldBack,
 }));
 vi.mock("@/lib/triage/keyword-dm", () => ({ findKeywordCampaign: mockFindKeywordCampaign }));
 vi.mock("@/lib/triage/state", () => ({
@@ -1481,6 +1484,35 @@ describe("DM Worker — a typed DM is answered after a wait", () => {
 
     expect(mockRunTriage).toHaveBeenCalledTimes(1);
     expect(mockQueueAdd).not.toHaveBeenCalled();
+  });
+
+  // 2026-12-01: "繼續 AI 回覆" under a notice. What the person wrote while the
+  // automatic replies were held back is answered as one turn, by this job.
+  it("answers the held-back messages when the owner hands a conversation back", async () => {
+    const processor = getProcessor();
+    await processor({
+      name: "process-triage",
+      data: { instagramAccountId: "ig_456", logId: "log_9", heldBack: ["log_8", "log_9"] },
+      id: "triage_back_log_9",
+      attemptsMade: 0,
+    });
+
+    expect(mockAnswerHeldBack).toHaveBeenCalledTimes(1);
+    expect(mockAnswerHeldBack).toHaveBeenCalledWith(["log_8", "log_9"]);
+    expect(mockResumeTriage).not.toHaveBeenCalled();
+  });
+
+  it("treats an empty hand-back as an ordinary turn", async () => {
+    const processor = getProcessor();
+    await processor({
+      name: "process-triage",
+      data: { instagramAccountId: "ig_456", logId: "log_42", heldBack: [] },
+      id: "triage_log_42",
+      attemptsMade: 0,
+    });
+
+    expect(mockResumeTriage).toHaveBeenCalledWith("log_42");
+    expect(mockAnswerHeldBack).not.toHaveBeenCalled();
   });
 
   it("acts on the claimed message when the wait is over", async () => {

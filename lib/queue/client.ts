@@ -92,6 +92,10 @@ export interface ProcessMessageJob {
 export interface ProcessTriageJob {
   instagramAccountId: string;
   logId: string;
+  // Set when the owner handed a conversation back to the automatic replies
+  // ("繼續 AI 回覆"): the rows of what the person wrote meanwhile, oldest
+  // first, to be answered now as one turn. `logId` is the last of them.
+  heldBack?: string[];
 }
 
 export type DmQueueJob =
