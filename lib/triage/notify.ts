@@ -163,6 +163,10 @@ export function formatNotice(
  *
  * What a button carries is the id of the log row that holds the draft, so a
  * tap always means that draft and no other.
+ *
+ * There were three until 2026-12-02: 不用回 dropped the draft. The owner asked
+ * for two. A draft he does not want is left where it is; it goes when the
+ * person writes again or he answers by hand.
  */
 export function draftKeyboard(logId: string, stage: "ask" | "confirm" = "ask") {
   const button = (text: string, op: string) => ({ text, callback_data: `t:${op}:${logId}` });
@@ -170,7 +174,7 @@ export function draftKeyboard(logId: string, stage: "ask" | "confirm" = "ask") {
     inline_keyboard: [
       stage === "confirm"
         ? [button("✅ 確定送出", "y"), button("取消", "n")]
-        : [button("送出", "s"), button("修改", "e"), button("不用回", "x")],
+        : [button("送出", "s"), button("修改", "e")],
     ],
   };
 }

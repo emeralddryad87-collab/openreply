@@ -4304,3 +4304,166 @@ describe("answerHeldBack — the owner hands a conversation back (2026-12-01)", 
     errors.mockRestore();
   });
 });
+// ─── 2026-12-02 ───────────────────────────────────────────────────────────────
+//
+// A notice said "needs you" and had one button under it, "暫停 AI 回覆": the
+// model had handed the message over and written nothing. The owner asked for
+// a draft there, with 送出 and 修改 under it. The same morning a thank-you got
+// no answer because the sign-off line had gone out half a minute before.
+
+describe("runTriage — a message that is the owner's comes with a draft (2026-12-02)", () => {
+  const DRAFT = "是同一頁哦，兩支影片給的都是 Mailerfind 的教學";
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setMode("full");
+    alreadySent();
+    mockPrisma.triageLog.create.mockResolvedValue({ id: "log_1", createdAt: CLAIMED_AT });
+    mockPrisma.triageLog.update.mockResolvedValue({});
+    mockPrisma.triageLog.findMany.mockResolvedValue([]);
+    mockPrisma.dmLog.findMany.mockResolvedValue([PRIOR_LOG]);
+    mockPrisma.triagePage.findMany.mockResolvedValue([]);
+    mockDropPendingDrafts.mockResolvedValue(0);
+    mockState.ownerRepliedRecently.mockResolvedValue(false);
+    mockState.handedOffRecently.mockResolvedValue(false);
+    mockState.wasAskedHuman.mockResolvedValue(false);
+    mockState.getOffered.mockResolvedValue(null);
+    mockNotifyOwner.mockResolvedValue(true);
+    mockIsAiConfigured.mockReturnValue(true);
+    mockAnswerFromPages.mockResolvedValue({ category: "other", answer: null, reason: "x" });
+    mockWriteReply.mockResolvedValue(
+      wrote({ owner: true, reply: DRAFT, why: "不確定兩個頁面是不是同一頁" })
+    );
+  });
+
+  it("sends the person nothing", async () => {
+    const outcome = await send("請問老師兩個找客戶的網頁都是一樣的嗎？");
+
+    expect(outcome).toMatchObject({ category: "other", action: "ESCALATED" });
+    expect(sent()).toEqual([]);
+    expect(mockState.takeReplyNumber).not.toHaveBeenCalled();
+  });
+
+  it("puts the draft under the notice, written the way he says things", async () => {
+    await send("請問老師兩個找客戶的網頁都是一樣的嗎？");
+
+    // "哦" is kept, as in every draft: he reads it first. The comma is not.
+    const written = "是同一頁哦 兩支影片給的都是 Mailerfind 的教學";
+    expect(mockNotifyOwner).toHaveBeenCalledTimes(1);
+    expect(mockNotifyOwner.mock.calls[0][0]).toMatchObject({
+      messageText: "請問老師兩個找客戶的網頁都是一樣的嗎？",
+      logId: "log_1",
+      draft: { logId: "log_1", text: written, at: CLAIMED_AT.getTime() },
+    });
+    // It only asks: nothing was answered or done.
+    expect(mockNotifyOwner.mock.calls[0][0]).not.toHaveProperty("handled");
+  });
+
+  it("stores the draft on the row its buttons point at, before the notice goes out", async () => {
+    await send("請問老師兩個找客戶的網頁都是一樣的嗎？");
+
+    expect(logged()).toMatchObject({
+      action: "ESCALATED",
+      replyText: "是同一頁哦 兩支影片給的都是 Mailerfind 的教學",
+      reason: "不確定兩個頁面是不是同一頁",
+    });
+    expect(mockPrisma.triageLog.update.mock.invocationCallOrder[0]).toBeLessThan(
+      mockNotifyOwner.mock.invocationCallOrder[0]
+    );
+  });
+
+  it("replaces an older draft for the same person", async () => {
+    await send("請問老師兩個找客戶的網頁都是一樣的嗎？");
+    expect(mockDropPendingDrafts).toHaveBeenCalledTimes(1);
+  });
+
+  it("remembers which tutorial the draft offers, so that sending it opens the offer", async () => {
+    mockWriteReply.mockResolvedValue(
+      wrote({ owner: true, reply: "我有做過剪片的教學 要的話我把連結傳給你～", offeredKey: "K26", why: "x" })
+    );
+    await send("老師可以教我剪片嗎 想跟你合作");
+
+    expect(logged()).toMatchObject({ action: "ESCALATED", pageKey: "K26" });
+    // Not opened yet: it opens when he sends the draft.
+    expect(mockState.markOffered).not.toHaveBeenCalled();
+  });
+
+  it("is a plain notice, as before, when the model wrote no draft", async () => {
+    mockWriteReply.mockResolvedValue(wrote({ owner: true, why: "廣告訊息" }));
+    await send("免費領取優惠 點這裡");
+
+    expect(logged()).toMatchObject({ action: "ESCALATED", replyText: null });
+    expect(mockNotifyOwner.mock.calls[0][0]).not.toHaveProperty("draft");
+    expect(mockDropPendingDrafts).not.toHaveBeenCalled();
+  });
+});
+
+describe("runTriage — a thank-you after the sign-off line has been said (2026-12-02)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setMode("full");
+    mockPrisma.triageLog.create.mockResolvedValue({ id: "log_1", createdAt: CLAIMED_AT });
+    mockPrisma.triageLog.update.mockResolvedValue({});
+    mockPrisma.triageLog.findMany.mockResolvedValue([]);
+    mockPrisma.dmLog.findMany.mockResolvedValue([PRIOR_LOG]);
+    mockPrisma.triagePage.findMany.mockResolvedValue([]);
+    mockDropPendingDrafts.mockResolvedValue(0);
+    mockState.ownerRepliedRecently.mockResolvedValue(false);
+    mockState.handedOffRecently.mockResolvedValue(false);
+    mockState.wasAskedHuman.mockResolvedValue(false);
+    mockState.getOffered.mockResolvedValue(null);
+    mockState.markBotActivity.mockResolvedValue(undefined);
+    mockNotifyOwner.mockResolvedValue(true);
+    mockIsAiConfigured.mockReturnValue(true);
+    mockSendDirectMessage.mockResolvedValue({ recipient_id: "user_1", message_id: "m" });
+    mockAnswerFromPages.mockResolvedValue({ category: "no_question", answer: null, reason: "x" });
+  });
+
+  // "等一下喲" got the sign-off line. Half a minute later: "我先尝试看看" and
+  // "谢谢你", read as one message, and nothing came back.
+  it("answers the thank-you, briefly, when the sign-off line went out a moment ago", async () => {
+    alreadySent({ lines: [SIGN_OFF], invitedJustNow: true });
+    const outcome = await send("我先尝试看看\n谢谢你");
+
+    expect(outcome).toMatchObject({ category: "thanks", action: "REPLIED" });
+    expect(sent()).toEqual([THANKS_SHORT]);
+  });
+
+  it("answers it with the full thanks line when the sign-off line was hours ago", async () => {
+    alreadySent({ lines: [SIGN_OFF] });
+    await send("我先尝试看看\n谢谢你");
+    expect(sent()).toEqual([THANKS]);
+  });
+
+  it("does so for the phrases the list knows as well", async () => {
+    alreadySent({ lines: [SIGN_OFF], invitedJustNow: true });
+    const outcome = await send("沒問題 謝謝");
+
+    expect(outcome).toMatchObject({ category: "thanks", action: "REPLIED" });
+    expect(sent()).toEqual([THANKS_SHORT]);
+    expect(mockAnswerFromPages).not.toHaveBeenCalled();
+  });
+
+  // Two polite people must not end up in a loop.
+  it("says nothing the third time: both lines have been said today", async () => {
+    alreadySent({ lines: [SIGN_OFF, THANKS] });
+    const outcome = await send("好的 謝謝你");
+
+    expect(outcome).toMatchObject({ action: "IGNORED" });
+    expect(sent()).toEqual([]);
+  });
+
+  it("still says nothing to a second sign-off without a thank-you in it", async () => {
+    alreadySent({ lines: [SIGN_OFF] });
+    const outcome = await send("我先試試看");
+
+    expect(outcome).toMatchObject({ category: "no_problem", action: "IGNORED" });
+    expect(sent()).toEqual([]);
+  });
+
+  it("says the sign-off line, as before, when it has not been said yet", async () => {
+    alreadySent();
+    await send("我先尝试看看\n谢谢你");
+    expect(sent()).toEqual([SIGN_OFF]);
+  });
+});

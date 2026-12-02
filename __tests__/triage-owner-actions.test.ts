@@ -261,7 +261,7 @@ describe("the buttons under a notice", () => {
       ]);
     });
 
-    it("取消 puts the three buttons back and sends nothing", async () => {
+    it("取消 puts the draft's buttons back and sends nothing", async () => {
       await escalated();
       await tap("s");
       fetchMock.mockClear();
@@ -275,7 +275,7 @@ describe("the buttons under a notice", () => {
         (body.reply_markup as { inline_keyboard: { text: string }[][] }).inline_keyboard[0].map(
           (b) => b.text
         )
-      ).toEqual(["送出", "修改", "不用回"]);
+      ).toEqual(["送出", "修改"]);
       expect(answers()).toEqual([{ callback_query_id: "q2" }]);
     });
 
@@ -627,6 +627,8 @@ describe("the buttons under a notice", () => {
     });
   });
 
+  // No notice carries this button since 2026-12-02; the ones sent before
+  // still do, and a tap on one is still honoured.
   describe("不用回", () => {
     it("drops the draft and takes it off the notice", async () => {
       await escalated();

@@ -40,7 +40,8 @@ import {
  *   送出      asks once more ("確定送出" / "取消"); the second tap sends the draft
  *   修改      the bot asks for the owner's own wording; their reply to that
  *             message is sent in place of the draft
- *   不用回    drops the draft
+ *   不用回    drops the draft (a button only on notices sent before
+ *             2026-12-02; the owner asked for the other two alone)
  *
  * Every notice has one more button, about the person and not about a draft:
  *

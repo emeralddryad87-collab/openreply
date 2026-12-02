@@ -365,7 +365,6 @@ describe("the pause button under a notice", () => {
         [
           { text: "送出", callback_data: `t:s:${DRAFT_LOG}` },
           { text: "修改", callback_data: `t:e:${DRAFT_LOG}` },
-          { text: "不用回", callback_data: `t:x:${DRAFT_LOG}` },
         ],
         [PAUSE],
       ],

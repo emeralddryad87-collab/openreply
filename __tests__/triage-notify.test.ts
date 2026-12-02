@@ -321,12 +321,12 @@ describe("notifyOwner", () => {
         [
           { text: "送出", callback_data: "t:s:clog0000000000000000000a" },
           { text: "修改", callback_data: "t:e:clog0000000000000000000a" },
-          { text: "不用回", callback_data: "t:x:clog0000000000000000000a" },
         ],
       ],
     };
 
-    it("shows the draft under the message, with its three buttons", async () => {
+    // Two since 2026-12-02: the owner asked for 送出 and 修改 alone.
+    it("shows the draft under the message, with its two buttons", async () => {
       expect(await notifyOwner(withDraft("想找你合作", draft()))).toBe(true);
       expect(calls()).toEqual([
         [

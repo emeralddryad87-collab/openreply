@@ -357,6 +357,14 @@ const NO = new Set(
 
 const THANKS_TOKENS = THANKS.map(normalize).sort((a, b) => b.length - a.length);
 
+// A thank-you anywhere in the message, whatever else it says.
+const SAYS_THANKS = /謝謝|谢谢|感謝|感谢|感恩|多謝|多谢|謝啦|谢啦|謝了|谢了|thank|\bthx\b|\btysm\b/i;
+
+/** Whether the message thanks us, among whatever else it says. */
+export function saysThanks(text: string): boolean {
+  return SAYS_THANKS.test(text ?? "");
+}
+
 /**
  * The ways the message can be read as a bare answer: as written, without its
  * closing particles, and without a closing thank-you ("好的謝謝" → "好的").

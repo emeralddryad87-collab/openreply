@@ -116,6 +116,10 @@ Two rules about sign-off lines follow from the same idea and need no model:
   a question was handed over twice and then answered, and the thank-you that
   followed got nothing.
 - "Feel free to ask" is not said twice in a row: see the thanks row above.
+- A thank-you is not met with silence because the sign-off line has been said
+  already (12-02: "我先尝试看看" and "谢谢你" half a minute after that line got
+  nothing). A message that signs off and thanks gets the thanks line then,
+  which is itself said once a day, so two polite people still cannot loop.
 
 ## The switch
 
@@ -297,7 +301,7 @@ reply guide. It decides one of three things:
 
 | It says | What happens |
 |---|---|
-| the message is the owner's (`owner`) | nothing is sent; the owner is notified with the reason. His list is in the guide (collaborations, prices, courses, whether Claude can be used in Hong Kong / Macau / mainland China), and the rules add: a favour asked of him, a thread he had in private, a complaint, an advertisement, anything it is not sure of. |
+| the message is the owner's (`owner`) | nothing is sent; the owner is notified, with the draft the model wrote for him under the notice (see "Drafts and the buttons under a notice"). His list is in the guide (collaborations, prices, courses, whether Claude can be used in Hong Kong / Macau / mainland China), and the rules add: a favour asked of him, a thread he had in private, a complaint, an advertisement, anything it is not sure of. |
 | the person cannot get or open their link (`resend`) | it never came: the campaign's link is sent again as plain text, with the follow check. It will not open: see "A link that will not open". |
 | a reply | it is sent, and the owner is told what was said |
 
@@ -382,20 +386,29 @@ before.
 
 ## Drafts and the buttons under a notice
 
-A draft is now the exception: a reply the model wrote that may not go out by
-itself (see above). It arrives under the notice with three buttons:
+A draft is what the owner gets with a message that is his to answer (his
+rule, 12-02): the model does not reply, but it writes what he would most
+likely say, and the notice carries it. A reply the model wrote that may not go
+out by itself (see above) arrives the same way. The reason is not written into
+the notice; he asked for it short. Under the draft are two buttons, and under
+those the pause button:
 
     IG 私訊需要你回：some_fan
     15:53「可以再給我一次連結嗎」
     草稿：連結在這裡哦～ https://claude.ai/artifact/…
     https://www.instagram.com/some_fan/
-    [ 送出 ]  [ 修改 ]  [ 不用回 ]
+    [ 送出 ]  [ 修改 ]
+    [ 暫停 AI 回覆 ]
+
+No draft comes with what the model was never asked about: a video or a file,
+someone the owner is answering by hand or has paused, a request for him in
+person, a message handed over by a rule rather than by the model.
 
 | Button | What it does |
 |---|---|
 | 送出 | asks once more (確定送出 / 取消). The second tap sends the draft from the owner's Instagram account. |
 | 修改 | the bot asks for the owner's own wording, with the draft shown ready to copy. What the owner replies to that message is sent in place of the draft. |
-| 不用回 | drops the draft. Nothing is sent. |
+| 不用回 | drops the draft. Nothing is sent. Only on notices sent before 12-02: the owner asked for the other two alone, and a draft he does not want is simply left. |
 
 ### Pausing the automatic replies for one person
 

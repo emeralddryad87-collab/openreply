@@ -12,6 +12,7 @@ import {
   asksIfAutomated,
   classifyCanned,
   looksLikeAutoReply,
+  saysThanks,
 } from "@/lib/triage/classify";
 import { dropPendingDrafts } from "@/lib/triage/draft-store";
 import {
@@ -1062,7 +1063,15 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
     if (waitingOnOwner > 0 && !(await answeredSince(handedToOwner))) {
       return record(kind, "IGNORED", { reason: REASON.openQuestion });
     }
-    if (kind !== "thanks") return sayOnce(kind, "no_problem", reason);
+    // "I will try it first. Thank you." The sign-off line is said once a
+    // day and may have gone out a moment ago; the thank-you in the same
+    // message is not met with silence (his rule, 12-02). It gets the thanks
+    // line, which is said once a day too, so nothing loops.
+    const thanked =
+      kind !== "thanks" &&
+      saysThanks(messageText) &&
+      (await saidToday(SAME_LINE[kind] ?? [kind])) > 0;
+    if (kind !== "thanks" && !thanked) return sayOnce(kind, "no_problem", reason);
 
     const invitedJustNow = await prisma.triageLog.count({
       where: {
@@ -1346,7 +1355,22 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
     const seen = written.seen || null;
     const why = written.why || reason;
     if (written.resend) return cannotGetLink(why, seen);
-    if (written.owner) return escalate(category, why, { seen });
+    if (written.owner) {
+      // His to answer. The draft the model wrote for him goes under the
+      // notice, to send or to change (his rule, 12-02): nothing goes out
+      // unless he says so.
+      return escalate(category, why, {
+        seen,
+        ...(written.reply
+          ? {
+              draft: {
+                text: inHisVoice(written.reply, KEEPS_ALL),
+                offeredKey: written.offeredKey,
+              },
+            }
+          : {}),
+      });
+    }
     if (written.hold) {
       return escalate(category, `${why}｜${written.hold}`, {
         seen,

@@ -189,14 +189,57 @@ describe("parseWritten", () => {
     });
   });
 
-  it("reads a message that is the owner's: no reply, whatever was written", () => {
+  // 2026-12-02: a message that is the owner's used to come with nothing. He
+  // asked for a draft under the notice, to send or to change.
+  it("reads a message that is the owner's: what was written is a draft for him", () => {
     expect(parse({ owner: true, reply: "可以呀～", why: "對方想談合作" })).toEqual({
-      reply: "",
+      reply: "可以呀～",
       owner: true,
       resend: false,
       offeredKey: null,
       seen: "",
       why: "對方想談合作",
+      hold: null,
+    });
+  });
+
+  it("reads a message that is the owner's with nothing written: no draft", () => {
+    for (const reply of ["", "   ", undefined, 42]) {
+      expect(parse({ owner: true, reply, why: "廣告" })).toMatchObject({
+        reply: "",
+        owner: true,
+        offeredKey: null,
+      });
+    }
+  });
+
+  it("tidies a draft like any reply: no label, no quotation marks around it", () => {
+    expect(parse({ owner: true, reply: "草稿：「可以呀 你是想合作哪一種形式呢？」" })).toMatchObject({
+      reply: "可以呀 你是想合作哪一種形式呢？",
+      owner: true,
+    });
+  });
+
+  // Sending the draft then opens the offer, so that a yes gets that tutorial.
+  it("knows which tutorial a draft offers", () => {
+    expect(
+      parse(
+        { owner: true, reply: "我有做過剪片的教學 要的話我把連結傳給你～", offers: 1 },
+        { tutorials: [{ key: "K41", title: "用 Claude 剪片，只要四步" }] }
+      )
+    ).toMatchObject({ owner: true, offeredKey: "K41" });
+    expect(
+      parse(
+        { owner: true, reply: "可以呀 你是想合作哪一種形式呢？", offers: 1 },
+        { tutorials: [{ key: "K41", title: "用 Claude 剪片，只要四步" }] }
+      )
+    ).toMatchObject({ owner: true, offeredKey: null });
+  });
+
+  it("a draft is never a reply that may go out: owner stays true whatever else is set", () => {
+    expect(parse({ owner: true, resend: true, reply: "可以呀" })).toMatchObject({
+      owner: true,
+      resend: false,
       hold: null,
     });
   });
