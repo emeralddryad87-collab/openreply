@@ -37,7 +37,7 @@ import {
   type TriageInput,
 } from "@/lib/triage";
 import { CANNED_REPLIES, getReplyDelaySecondsFor } from "@/lib/triage/config";
-import { findKeywordCampaign } from "@/lib/triage/keyword-dm";
+import { askToComment, findKeywordCampaign } from "@/lib/triage/keyword-dm";
 import { markBotActivity, markOffered, releaseResend } from "@/lib/triage/state";
 import { reserveDMSlot } from "@/lib/utils/rate-limiter";
 import {
@@ -998,12 +998,17 @@ async function processFollowUp(job: Job<ProcessFollowUpJob>): Promise<void> {
 }
 
 /**
- * Reply to an inbound DM whose text matches a campaign's keywords.
+ * Reply to an inbound DM whose text matches the keywords of a campaign that
+ * has its own "also reply to DMs" toggle on.
  *
  * The user has messaged us, so the conversation is already open: this path
  * skips the opening DM (which exists to work around private-reply limits from
  * comments) and delivers the reveal directly, honouring the follow gate.
  * Dedup is per inbound message id, so each message triggers at most one reply.
+ *
+ * A campaign keyword typed as a DM to any other campaign ("PDF", "請問外掛呢？")
+ * is answered with a line asking for the comment under the reel (the owner's
+ * rule, 2026-12-04; see keyword-dm.ts). Everything else goes to triage.
  */
 async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
   const { instagramAccountId, messageId, messageText, senderId } = job.data;
@@ -1024,23 +1029,11 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
     return;
   }
 
-  // A campaign keyword typed as a DM instead of a comment ("PDF", "請問外掛呢？")
-  // is answered by that campaign, exactly as the comment would be. Null unless
-  // DM triage is switched on and the message is such a request.
-  const keywordCampaign = await findKeywordCampaign({
-    instagramAccountId,
-    senderId,
-    messageText,
-  });
-
   const automations = await prisma.automation.findMany({
     where: {
       isActive: true,
       instagramAccount: { instagramId: instagramAccountId },
-      OR: [
-        { dmTriggerEnabled: true },
-        ...(keywordCampaign ? [{ id: keywordCampaign.automationId }] : []),
-      ],
+      dmTriggerEnabled: true,
     },
     include: {
       instagramAccount: true,
@@ -1058,21 +1051,14 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
   let claimed = false;
 
   for (const automation of automations) {
-    // The keyword campaign matches by definition. Every other campaign is here
-    // because its own "also reply to DMs" toggle is on, and matches the way it
-    // always has.
-    const matchResult =
-      automation.id === keywordCampaign?.automationId
-        ? { matched: true, matchedKeyword: keywordCampaign.keyword }
-        : !automation.dmTriggerEnabled
-          ? { matched: false, matchedKeyword: null }
-          : automation.matchAnyWord
-            ? { matched: true, matchedKeyword: null }
-            : matchKeywords(
-                messageText,
-                automation.keywords,
-                automation.wholeWordMatch
-              );
+    // Here because its own "also reply to DMs" toggle is on: it matches the
+    // way it always has. Checked again, not only in the query: a campaign
+    // that fires on any comment must never answer every DM.
+    const matchResult = !automation.dmTriggerEnabled
+      ? { matched: false, matchedKeyword: null }
+      : automation.matchAnyWord
+        ? { matched: true, matchedKeyword: null }
+        : matchKeywords(messageText, automation.keywords, automation.wholeWordMatch);
 
     if (!matchResult.matched) continue;
     claimed = true;
@@ -1289,17 +1275,38 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
     }
   }
 
-  // No campaign keyword matched: let triage decide (a no-op unless it is
-  // switched on for this account). It never throws and never retries.
-  if (!claimed) {
-    await scheduleTriage({
+  if (claimed) return;
+
+  // A campaign keyword typed as a DM instead of a comment: the person is asked
+  // to leave the comment under the reel. Null unless DM triage is sending and
+  // the message is such a request; once a day per person and campaign.
+  const keywordCampaign = await findKeywordCampaign({
+    instagramAccountId,
+    senderId,
+    messageText,
+  });
+  if (
+    keywordCampaign &&
+    (await askToComment({
       instagramAccountId,
+      senderId,
       messageId,
       messageText,
-      senderId,
-      isStoryReply: job.data.isStoryReply,
-    });
+      campaign: keywordCampaign,
+    }))
+  ) {
+    return;
   }
+
+  // Nothing claimed it: let triage decide (a no-op unless it is switched on
+  // for this account). It never throws and never retries.
+  await scheduleTriage({
+    instagramAccountId,
+    messageId,
+    messageText,
+    senderId,
+    isStoryReply: job.data.isStoryReply,
+  });
 }
 
 /**

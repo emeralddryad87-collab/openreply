@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 const {
   mockPrisma,
   mockSendDirectMessage,
+  mockGetUserFollowStatus,
   mockState,
   mockNotifyOwner,
   mockAnswerFromPages,
@@ -26,11 +27,12 @@ const {
       findUnique: vi.fn(),
       findFirst: vi.fn(),
     },
-    dmLog: { findMany: vi.fn() },
+    dmLog: { findMany: vi.fn(), count: vi.fn() },
     triagePage: { findMany: vi.fn(), findFirst: vi.fn() },
     automation: { findFirst: vi.fn() },
   },
   mockSendDirectMessage: vi.fn(),
+  mockGetUserFollowStatus: vi.fn(),
   mockState: {
     ownerRepliedRecently: vi.fn(),
     handedOffRecently: vi.fn(),
@@ -64,7 +66,10 @@ const {
 }));
 
 vi.mock("@/lib/db/client", () => ({ prisma: mockPrisma }));
-vi.mock("@/lib/meta/client", () => ({ sendDirectMessage: mockSendDirectMessage }));
+vi.mock("@/lib/meta/client", () => ({
+  sendDirectMessage: mockSendDirectMessage,
+  getUserFollowStatus: mockGetUserFollowStatus,
+}));
 vi.mock("@/lib/meta/oauth", () => ({ decryptToken: (t: string) => `plain:${t}` }));
 vi.mock("@/lib/triage/state", () => mockState);
 vi.mock("@/lib/triage/notify", () => ({ notifyOwner: mockNotifyOwner }));
@@ -139,6 +144,7 @@ function setMode(mode: string | null) {
 
 type CountWhere = {
   action?: unknown;
+  OR?: unknown[];
   category?: { in: string[] };
   replyText?: unknown;
   createdAt?: { gte: Date };
@@ -170,9 +176,12 @@ function alreadySent({
   waitingOnOwner = 0,
   invitedJustNow = false,
   disclosedJustNow = false,
+  talkedWith = false,
 } = {}) {
   const kinds = lines.map((line) => KIND_OF_LINE[line] ?? line);
   mockPrisma.triageLog.count.mockImplementation(async ({ where }: { where: CountWhere }) => {
+    // Whether this person was talked with before (isKnown).
+    if (where.OR) return talkedWith ? 1 : 0;
     if (where.action === "ESCALATED") return waitingOnOwner;
     // No kind asked for: every automatic reply of the day, for the cap.
     if (!where.category) return replies;
@@ -189,6 +198,12 @@ function alreadySent({
 // Every test starts with no model-written line (the owner's own sentence goes
 // out, as it did before lines were written), no tutorials, and no offer.
 beforeEach(() => {
+  // Nobody has been sent a link by button before, or is known to follow,
+  // unless a test says so.
+  mockPrisma.dmLog.count.mockReset();
+  mockPrisma.dmLog.count.mockResolvedValue(0);
+  mockGetUserFollowStatus.mockReset();
+  mockGetUserFollowStatus.mockResolvedValue(null);
   mockWriteLine.mockReset();
   mockWriteLine.mockImplementation(async ({ kind }: { kind: LineKind }) => ({
     line: originalLine(kind),
@@ -228,6 +243,7 @@ const wrote = (over: Record<string, unknown> = {}) => ({
   reply: "",
   owner: false,
   resend: false,
+  wontOpen: false,
   offeredKey: null,
   seen: "",
   why: "",
@@ -239,7 +255,7 @@ const wrote = (over: Record<string, unknown> = {}) => ({
 function replyCounts() {
   return mockPrisma.triageLog.count.mock.calls
     .map((call) => call[0].where as CountWhere)
-    .filter((where: CountWhere) => where.action !== "ESCALATED");
+    .filter((where: CountWhere) => where.action !== "ESCALATED" && !where.OR);
 }
 
 /** The row written to claim the message, before any decision is made. */
@@ -455,7 +471,7 @@ describe("runTriage", () => {
         // The owner hears of it all the same, without his phone ringing: his rule (11-26).
         expect(mockNotifyOwner).toHaveBeenCalledTimes(1);
         expect(mockNotifyOwner.mock.calls[0][0]).toMatchObject({
-          reason: "對方打字說已經追蹤，已經幫他重傳了：有追蹤的拿到連結，沒追蹤的拿到按鈕那一則",
+          reason: "對方打字說已經追蹤，已經幫他重傳了：有追蹤的拿到連結，沒追蹤的先請他追蹤",
           handled: { kind: "did", text: "已用純文字重傳他那支的連結（還沒追蹤的話，是先請他追蹤）" },
         });
         expect(mockNotifyOwner.mock.calls[0][1]).toEqual({ ring: false });
@@ -1838,7 +1854,7 @@ describe("runTriage — the link never came", () => {
       // The owner hears of it all the same, without his phone ringing: his rule (11-26).
       expect(mockNotifyOwner).toHaveBeenCalledTimes(1);
       expect(mockNotifyOwner.mock.calls[0][0]).toMatchObject({
-        reason: "對方說沒收到連結，已經幫他重傳了：有追蹤的拿到連結，沒追蹤的拿到按鈕那一則",
+        reason: "對方說沒收到連結，已經幫他重傳了：有追蹤的拿到連結，沒追蹤的先請他追蹤",
         handled: { kind: "did", text: "已用純文字重傳他那支的連結（還沒追蹤的話，是先請他追蹤）" },
       });
       expect(mockNotifyOwner.mock.calls[0][1]).toEqual({ ring: false });
@@ -2077,13 +2093,12 @@ describe("runTriage — the quota tutorial", () => {
         });
         expect(mockQueueAdd).toHaveBeenCalledWith(
           "process-postback",
+          // Sent as it was offered: no follow check (the owner's rule, 12-04).
           {
             instagramAccountId: "ig_1",
             userId: "user_1",
-            payload: "followcheck:auto_quota",
-            strictFollow: true,
+            payload: "reveal:auto_quota",
             plainText: true,
-            offer: "quota",
           },
           { jobId: "triage_send_auto_quota_log_1" }
         );
@@ -2728,15 +2743,15 @@ describe("runTriage — 'is this an AI?' is not answered twice in a row", () => 
 
 describe("runTriage — questions about tutorials", () => {
   const OFFER = "我有做過剪片的教學哦，要的話我把連結傳給你～";
+  // A tutorial offered in the conversation and taken is sent, follower or
+  // not: no follow check, no "follow me first" (the owner's rule, 12-04).
   const SEND_K26 = [
     "process-postback",
     {
       instagramAccountId: "ig_1",
       userId: "user_1",
-      payload: "followcheck:auto_k26",
-      strictFollow: true,
+      payload: "reveal:auto_k26",
       plainText: true,
-      offer: "K26",
     },
     { jobId: "triage_send_auto_k26_log_1" },
   ];
@@ -2861,7 +2876,7 @@ describe("runTriage — questions about tutorials", () => {
       expect(mockNotifyOwner).toHaveBeenCalledTimes(1);
       expect(mockNotifyOwner.mock.calls[0][0]).toMatchObject({
         reason: "你問過要不要這支教學，對方說要，已經傳給他了",
-        handled: { kind: "did", text: "已把那支教學傳給他（還沒追蹤的話，是先請他追蹤）" },
+        handled: { kind: "did", text: "已把那支教學傳給他" },
       });
     });
 
@@ -3120,10 +3135,8 @@ describe("runTriage — a yes to an offered tutorial, however it is said (2026-1
     {
       instagramAccountId: "ig_1",
       userId: "user_1",
-      payload: "followcheck:auto_k35",
-      strictFollow: true,
+      payload: "reveal:auto_k35",
       plainText: true,
-      offer: "K35",
     },
     { jobId: "triage_send_auto_k35_log_1" },
   ];
@@ -3195,7 +3208,7 @@ describe("runTriage — a yes to an offered tutorial, however it is said (2026-1
     expect(mockState.clearOffered).toHaveBeenCalledWith("ig_1", "user_1");
     expect(mockNotifyOwner.mock.calls[0][0]).toMatchObject({
       reason: "你問過要不要這支教學，對方說要，已經傳給他了",
-      handled: { kind: "did", text: "已把那支教學傳給他（還沒追蹤的話，是先請他追蹤）" },
+      handled: { kind: "did", text: "已把那支教學傳給他" },
     });
     expect(mockWriteReply).not.toHaveBeenCalled();
   });
@@ -4465,5 +4478,290 @@ describe("runTriage — a thank-you after the sign-off line has been said (2026-
     alreadySent();
     await send("我先尝试看看\n谢谢你");
     expect(sent()).toEqual([SIGN_OFF]);
+  });
+});
+
+// The owner's rules of 2026-12-04, from the conversation in IMG_5680: someone
+// the bot (or he) has already talked with, or who was already sent a link,
+// is not told to follow first when they ask for their link again.
+describe("runTriage — someone already talked with (2026-12-04)", () => {
+  const DIRECT_JOB = [
+    "process-postback",
+    { instagramAccountId: "ig_1", userId: "user_1", payload: "reveal:auto_1", plainText: true },
+    { jobId: "triage_send_auto_1_log_1" },
+  ];
+  const STRICT_JOB = [
+    "process-postback",
+    {
+      instagramAccountId: "ig_1",
+      userId: "user_1",
+      payload: "followcheck:auto_1",
+      strictFollow: true,
+      plainText: true,
+    },
+    { jobId: "triage_send_auto_1_log_1" },
+  ];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setMode("full");
+    alreadySent();
+    mockPrisma.triageLog.create.mockResolvedValue({ id: "log_1", createdAt: CLAIMED_AT });
+    mockPrisma.triageLog.update.mockResolvedValue({});
+    mockPrisma.triageLog.findMany.mockResolvedValue([]);
+    mockPrisma.dmLog.findMany.mockResolvedValue([PRIOR_LOG]);
+    mockPrisma.triagePage.findMany.mockResolvedValue([]);
+    mockQueueAdd.mockResolvedValue({});
+    mockDropPendingDrafts.mockResolvedValue(0);
+    mockState.ownerRepliedRecently.mockResolvedValue(false);
+    mockState.handedOffRecently.mockResolvedValue(false);
+    mockState.wasAskedHuman.mockResolvedValue(false);
+    mockState.getOffered.mockResolvedValue(null);
+    mockState.claimResend.mockResolvedValue(true);
+    mockNotifyOwner.mockResolvedValue(true);
+    mockIsAiConfigured.mockReturnValue(true);
+    mockAnswerFromPages.mockResolvedValue({ category: "other", answer: null, reason: "x" });
+  });
+
+  it("sends the link straight away to someone the bot has talked with", async () => {
+    alreadySent({ talkedWith: true });
+    const outcome = await send("沒收到");
+
+    expect(outcome).toEqual({ category: "missing_link", action: "REPLIED", replyText: "〔重傳連結〕" });
+    expect(mockQueueAdd).toHaveBeenCalledTimes(1);
+    expect(mockQueueAdd).toHaveBeenCalledWith(...DIRECT_JOB);
+    expect(mockNotifyOwner.mock.calls[0][0]).toMatchObject({
+      reason: "對方說沒收到連結，之前聊過天或拿過連結，已經直接重傳給他了",
+      handled: { kind: "did", text: "已用純文字直接重傳他那支的連結" },
+    });
+  });
+
+  it("does the same for someone who was sent a link before, and says so to the owner", async () => {
+    mockPrisma.dmLog.count.mockResolvedValue(1);
+    await send("已追蹤");
+
+    expect(mockQueueAdd).toHaveBeenCalledWith(...DIRECT_JOB);
+    expect(mockNotifyOwner.mock.calls[0][0]).toMatchObject({
+      reason: "對方打字說已經追蹤，之前聊過天或拿過連結，已經直接把連結傳給他了",
+    });
+  });
+
+  it("still sends a stranger's link through the follow check", async () => {
+    await send("沒收到");
+    expect(mockQueueAdd).toHaveBeenCalledWith(...STRICT_JOB);
+  });
+
+  // Otherwise a stranger who never followed would get the link by saying
+  // "I never got it" on two days: the first re-send would make them known.
+  it("does not count turns that only dealt with the link, or pleasantries", async () => {
+    await send("沒收到");
+
+    const known = mockPrisma.triageLog.count.mock.calls
+      .map((call) => call[0].where)
+      .find((where: CountWhere) => where.OR);
+    expect(known).toEqual({
+      instagramAccountId: "acct_row",
+      senderId: "user_1",
+      id: { notIn: ["log_1"] },
+      OR: [
+        { action: "SENT_BY_OWNER" },
+        {
+          action: "REPLIED",
+          category: {
+            notIn: ["missing_link", "followed", "ask_region", "keyword", "no_problem", "ack", "thanks"],
+          },
+        },
+      ],
+    });
+    expect(mockPrisma.dmLog.count).toHaveBeenCalledWith({
+      where: {
+        instagramAccountId: "acct_row",
+        commenterId: "user_1",
+        status: "SENT",
+        commentId: { startsWith: "reveal:" },
+      },
+    });
+  });
+
+  it("is sent once a day all the same: a second ask is the owner's", async () => {
+    alreadySent({ talkedWith: true });
+    mockState.claimResend.mockResolvedValue(false);
+    const outcome = await send("還是沒收到");
+
+    expect(outcome).toMatchObject({ category: "missing_link", action: "ESCALATED" });
+    expect(mockQueueAdd).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the follow check when it cannot tell", async () => {
+    mockPrisma.dmLog.count.mockRejectedValue(new Error("db down"));
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    await send("沒收到");
+
+    expect(mockQueueAdd).toHaveBeenCalledWith(...STRICT_JOB);
+    errors.mockRestore();
+  });
+});
+
+// The owner's rules of 2026-12-04 for Hong Kong: a screenshot of a page that
+// will not open, "I am in Hong Kong", or "the link will not open" all get the
+// question first, unless they said where they are before; yes gets the
+// Google Docs copy.
+describe("runTriage — Hong Kong, as the owner put it on 2026-12-04", () => {
+  const ASK = "請問你人在香港嗎？";
+  const DOCS = "https://docs.google.com/document/d/1AbC_dEf-123/edit";
+  const DOCS_MESSAGE = `這是 Google 文件版 香港也打得開～\n${DOCS}`;
+  const REVEAL_LOG = { ...PRIOR_LOG, commentId: "reveal:user_1" };
+  const OPENING_LOG = { ...PRIOR_LOG, commentId: "comment_9" };
+  const picture = {
+    ...INPUT,
+    messageText: "",
+    attachmentKind: "image" as const,
+    attachmentUrls: ["https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=1"],
+  };
+  const IMAGE = { mediaType: "image/jpeg", data: "aGVsbG8=" };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setMode("full");
+    alreadySent();
+    mockPrisma.triageLog.create.mockResolvedValue({ id: "log_1", createdAt: CLAIMED_AT });
+    mockPrisma.triageLog.update.mockResolvedValue({});
+    mockPrisma.triageLog.updateMany.mockResolvedValue({ count: 0 });
+    mockPrisma.triageLog.findMany.mockResolvedValue([]);
+    mockPrisma.triageLog.findUnique.mockResolvedValue(null);
+    mockPrisma.dmLog.findMany.mockResolvedValue([REVEAL_LOG, OPENING_LOG]);
+    mockPrisma.triagePage.findMany.mockResolvedValue([
+      { key: "K36", title: "三個音效外掛", content: "安裝步驟…", url: "https://example.com/page", keywords: [] },
+    ]);
+    mockPrisma.triagePage.findFirst.mockImplementation(
+      async ({ where }: { where: { key?: string } }) =>
+        where.key === "K36::docs" ? { url: DOCS } : null
+    );
+    mockPrisma.automation.findFirst.mockResolvedValue(null);
+    mockQueueAdd.mockResolvedValue({});
+    mockDropPendingDrafts.mockResolvedValue(0);
+    mockState.ownerRepliedRecently.mockResolvedValue(false);
+    mockState.handedOffRecently.mockResolvedValue(false);
+    mockState.wasAskedHuman.mockResolvedValue(false);
+    mockState.clearAskedHuman.mockResolvedValue(undefined);
+    mockState.getOffered.mockResolvedValue(null);
+    mockState.markBotActivity.mockResolvedValue(undefined);
+    mockState.claimResend.mockResolvedValue(true);
+    mockNotifyOwner.mockResolvedValue(true);
+    mockIsAiConfigured.mockReturnValue(true);
+    mockSendDirectMessage.mockResolvedValue({ recipient_id: "user_1", message_id: "m" });
+    mockAnswerFromPages.mockResolvedValue({ category: "other", answer: null, reason: "x" });
+    mockFetchImages.mockResolvedValue([IMAGE]);
+  });
+
+  it("asks whether they are in Hong Kong when a picture shows the page will not open", async () => {
+    mockWriteReply.mockResolvedValue(
+      wrote({ resend: true, wontOpen: true, seen: "Claude 的頁面顯示這個地區不能用", why: "頁面打不開" })
+    );
+    const outcome = await runTriage(picture);
+
+    expect(outcome).toEqual({ category: "ask_region", action: "REPLIED", replyText: ASK });
+    expect(sent()).toEqual([ASK]);
+    expect(mockQueueAdd).not.toHaveBeenCalled();
+    expect(mockState.markAskedRegion).toHaveBeenCalledWith("ig_1", "user_1");
+  });
+
+  it("asks the same when the words say it, however they put it", async () => {
+    mockWriteReply.mockResolvedValue(wrote({ resend: true, wontOpen: true, why: "點進去什麼都沒有" }));
+    const outcome = await send("點進去什麼都沒有欸");
+
+    expect(outcome).toEqual({ category: "ask_region", action: "REPLIED", replyText: ASK });
+  });
+
+  it("sends the link again, with no question, when the picture shows it never came", async () => {
+    mockWriteReply.mockResolvedValue(
+      wrote({ resend: true, wontOpen: false, seen: "電腦版 IG，那則訊息顯示 No longer available" })
+    );
+    const outcome = await runTriage(picture);
+
+    expect(outcome).toEqual({ category: "missing_link", action: "REPLIED", replyText: "〔重傳連結〕" });
+    expect(sent()).toEqual([]);
+    expect(mockQueueAdd.mock.calls[0][1]).toMatchObject({ payload: "followcheck:auto_1" });
+  });
+
+  it("sends the copy to someone who said before that they are in Hong Kong and writes 沒收到", async () => {
+    mockPrisma.triageLog.findMany.mockResolvedValue([
+      { messageText: "我在香港", action: "REPLIED", replyText: "好的" },
+    ]);
+    const outcome = await send("沒收到");
+
+    expect(outcome).toEqual({ category: "missing_link", action: "REPLIED", replyText: DOCS_MESSAGE });
+    expect(sent()).toEqual([DOCS_MESSAGE]);
+    expect(mockQueueAdd).not.toHaveBeenCalled();
+  });
+
+  it("does not ask again someone who was sent a copy before", async () => {
+    mockPrisma.triageLog.findMany.mockResolvedValue([
+      { messageText: "是", action: "REPLIED", replyText: DOCS_MESSAGE },
+    ]);
+    mockAnswerFromPages.mockResolvedValue({ category: "missing_link", answer: null, reason: "打不開" });
+    await send("這支的連結也打不開");
+
+    expect(sent()).toEqual([DOCS_MESSAGE]);
+    expect(mockState.markAskedRegion).not.toHaveBeenCalled();
+  });
+
+  it("goes by the newest thing they said about where they are", async () => {
+    // A fresh list for every query, newest first, as the database gives it.
+    mockPrisma.triageLog.findMany.mockImplementation(async () => [
+      { messageText: "我現在不在香港了", action: "REPLIED", replyText: "好的" },
+      { messageText: "我在香港", action: "REPLIED", replyText: "好的" },
+    ]);
+    mockAnswerFromPages.mockResolvedValue({ category: "missing_link", answer: null, reason: "打不開" });
+    await send("連結打不開");
+
+    expect(sent()).toEqual([]);
+    expect(mockQueueAdd.mock.calls[0][1]).toMatchObject({ payload: "followcheck:auto_1" });
+  });
+
+  it("sends the copy, not the link, to someone in Hong Kong who types 已追蹤", async () => {
+    mockPrisma.triageLog.findMany.mockResolvedValue([
+      { messageText: "我人在香港喔", action: "REPLIED", replyText: "好的" },
+    ]);
+    await send("已追蹤");
+
+    expect(sent()).toEqual([DOCS_MESSAGE]);
+    expect(mockQueueAdd).not.toHaveBeenCalled();
+  });
+
+  describe("someone whose link came the moment they commented", () => {
+    beforeEach(() => {
+      // No row says the link itself was sent: they followed already.
+      mockPrisma.dmLog.findMany.mockResolvedValue([OPENING_LOG]);
+      mockState.wasAskedRegion.mockResolvedValue(true);
+    });
+
+    it("gets the copy when Instagram says they follow", async () => {
+      mockGetUserFollowStatus.mockResolvedValue(true);
+      await send("是");
+
+      expect(mockGetUserFollowStatus).toHaveBeenCalledWith("plain:enc", "user_1");
+      expect(sent()).toEqual([DOCS_MESSAGE]);
+      expect(mockQueueAdd).not.toHaveBeenCalled();
+    });
+
+    it("gets it when they are someone already talked with, with no need to ask Instagram", async () => {
+      alreadySent({ talkedWith: true });
+      await send("是");
+
+      expect(mockGetUserFollowStatus).not.toHaveBeenCalled();
+      expect(sent()).toEqual([DOCS_MESSAGE]);
+    });
+
+    it("gets the campaign's own message, with its follow check, when they do not follow", async () => {
+      mockGetUserFollowStatus.mockResolvedValue(false);
+      await send("是");
+
+      expect(sent()).toEqual([]);
+      expect(mockQueueAdd.mock.calls[0][1]).toMatchObject({
+        payload: "followcheck:auto_1",
+        strictFollow: true,
+      });
+    });
   });
 });

@@ -154,7 +154,15 @@ describe("buildReplyMessages", () => {
   });
 
   it("asks for the answer in a fixed shape", () => {
-    expect([...REPLY_SCHEMA.required]).toEqual(["owner", "resend", "reply", "offers", "seen", "why"]);
+    expect([...REPLY_SCHEMA.required]).toEqual([
+      "owner",
+      "resend",
+      "wontOpen",
+      "reply",
+      "offers",
+      "seen",
+      "why",
+    ]);
     expect(REPLY_SCHEMA.additionalProperties).toBe(false);
   });
 });
@@ -182,6 +190,7 @@ describe("parseWritten", () => {
       reply: "裝好後在終端機打 claude --version，有跳版本號就是成功了哦～",
       owner: false,
       resend: false,
+      wontOpen: false,
       offeredKey: null,
       seen: "",
       why: "回答怎麼確認安裝",
@@ -196,6 +205,7 @@ describe("parseWritten", () => {
       reply: "可以呀～",
       owner: true,
       resend: false,
+      wontOpen: false,
       offeredKey: null,
       seen: "",
       why: "對方想談合作",
@@ -249,7 +259,25 @@ describe("parseWritten", () => {
       reply: "",
       owner: false,
       resend: true,
+      wontOpen: false,
       seen: "電腦版 IG 顯示 No longer available",
+    });
+  });
+
+  // 2026-12-04: a picture of a page that will not open is the owner's "說打不開"
+  // case, and where the person is gets asked first. Only a resend can say it.
+  it("reads whether the link or page itself will not open", () => {
+    expect(
+      parse({ resend: true, wontOpen: true, seen: "Claude 頁面顯示這個地區不能用" })
+    ).toMatchObject({ resend: true, wontOpen: true });
+    expect(parse({ resend: true, wontOpen: "yes" })).toMatchObject({ resend: true, wontOpen: false });
+    expect(parse({ resend: false, wontOpen: true, reply: "可以呀" })).toMatchObject({
+      resend: false,
+      wontOpen: false,
+    });
+    expect(parse({ owner: true, wontOpen: true, reply: "可以呀" })).toMatchObject({
+      owner: true,
+      wontOpen: false,
     });
   });
 

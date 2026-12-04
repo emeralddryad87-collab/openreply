@@ -138,6 +138,7 @@ const {
   mockMarkOffered,
   mockReleaseResend,
   mockFindKeywordCampaign,
+  mockAskToComment,
 } = vi.hoisted(() => ({
   mockRunTriage: vi.fn(),
   mockClaimTriage: vi.fn(async () => null as { logId: string } | null),
@@ -146,7 +147,16 @@ const {
   mockMarkBotActivity: vi.fn(),
   mockMarkOffered: vi.fn(),
   mockReleaseResend: vi.fn(),
-  mockFindKeywordCampaign: vi.fn(async () => null as { automationId: string; keyword: string } | null),
+  mockFindKeywordCampaign: vi.fn(
+    async () =>
+      null as {
+        automationId: string;
+        keyword: string;
+        accountId: string;
+        mode: "canned" | "full";
+      } | null
+  ),
+  mockAskToComment: vi.fn(async () => true),
 }));
 
 vi.mock("@/lib/triage", () => ({
@@ -155,7 +165,10 @@ vi.mock("@/lib/triage", () => ({
   resumeTriage: mockResumeTriage,
   answerHeldBack: mockAnswerHeldBack,
 }));
-vi.mock("@/lib/triage/keyword-dm", () => ({ findKeywordCampaign: mockFindKeywordCampaign }));
+vi.mock("@/lib/triage/keyword-dm", () => ({
+  findKeywordCampaign: mockFindKeywordCampaign,
+  askToComment: mockAskToComment,
+}));
 vi.mock("@/lib/triage/state", () => ({
   markBotActivity: mockMarkBotActivity,
   markOffered: mockMarkOffered,
@@ -1003,7 +1016,7 @@ describe("DM Worker — DM keyword trigger", () => {
       expect.objectContaining({
         where: expect.objectContaining({
           isActive: true,
-          OR: [{ dmTriggerEnabled: true }],
+          dmTriggerEnabled: true,
         }),
       })
     );
@@ -1088,10 +1101,16 @@ describe("DM Worker — DM keyword trigger", () => {
       matchAnyWord: true,
       keywords: [],
     };
+    const pdfCampaign = {
+      automationId: "auto_789",
+      keyword: "PDF",
+      accountId: "acc_1",
+      mode: "full" as const,
+    };
 
-    it("should answer it with the campaign that keyword belongs to", async () => {
-      mockFindKeywordCampaign.mockResolvedValueOnce({ automationId: "auto_789", keyword: "PDF" });
-      mockPrisma.automation.findMany.mockResolvedValue([anyCommentCampaign]);
+    it("asks for the comment under the reel and sends no link (his rule, 12-04)", async () => {
+      mockPrisma.automation.findMany.mockResolvedValue([]);
+      mockFindKeywordCampaign.mockResolvedValueOnce(pdfCampaign);
 
       const processor = getProcessor();
       await processor(createMockMessageJob({ messageText: "PDF" }));
@@ -1101,38 +1120,53 @@ describe("DM Worker — DM keyword trigger", () => {
         senderId: "commenter_999",
         messageText: "PDF",
       });
-      expect(mockPrisma.automation.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({
-            isActive: true,
-            OR: [{ dmTriggerEnabled: true }, { id: "auto_789" }],
-          }),
-        })
-      );
-      expect(mockSendDirectMessage).toHaveBeenCalledWith(
-        "decrypted_token",
-        "ig_456",
-        "commenter_999",
-        "Hey commenter_user! Here is the link: https://example.com"
-      );
+      expect(mockAskToComment).toHaveBeenCalledWith({
+        instagramAccountId: "ig_456",
+        senderId: "commenter_999",
+        messageId: "mid_abc",
+        messageText: "PDF",
+        campaign: pdfCampaign,
+      });
+      // The campaign itself is not run: no link, no follow request, no button.
+      expect(mockSendDirectMessage).not.toHaveBeenCalled();
+      expect(mockSendDirectMessageWithButton).not.toHaveBeenCalled();
+      expect(mockGetUserFollowStatus).not.toHaveBeenCalled();
       expect(mockRunTriage).not.toHaveBeenCalled();
     });
 
-    it("should still ask for a follow first when the campaign requires one", async () => {
-      mockFindKeywordCampaign.mockResolvedValueOnce({ automationId: "auto_789", keyword: "PDF" });
-      mockPrisma.automation.findMany.mockResolvedValue([
-        { ...anyCommentCampaign, requireFollow: true },
-      ]);
-      mockGetUserFollowStatus.mockResolvedValue(false);
+    it("hands the message to triage when it could not be answered", async () => {
+      mockPrisma.automation.findMany.mockResolvedValue([]);
+      mockFindKeywordCampaign.mockResolvedValueOnce(pdfCampaign);
+      mockAskToComment.mockResolvedValueOnce(false);
 
       const processor = getProcessor();
       await processor(createMockMessageJob({ messageText: "PDF" }));
 
-      expect(mockSendDirectMessageWithButton).toHaveBeenCalled();
-      expect(mockSendDirectMessage).not.toHaveBeenCalled();
+      expect(mockRunTriage).toHaveBeenCalledTimes(1);
     });
 
-    it("should never let an any-comment campaign answer a DM that is not its keyword", async () => {
+    it("hands an ordinary message to triage without asking for a comment", async () => {
+      mockPrisma.automation.findMany.mockResolvedValue([]);
+
+      const processor = getProcessor();
+      await processor(createMockMessageJob({ messageText: "這個要怎麼裝" }));
+
+      expect(mockAskToComment).not.toHaveBeenCalled();
+      expect(mockRunTriage).toHaveBeenCalledTimes(1);
+    });
+
+    it("leaves a message that a campaign's own DM toggle answers to that campaign", async () => {
+      const processor = getProcessor();
+      await processor(createMockMessageJob());
+
+      expect(mockSendDirectMessage).toHaveBeenCalledTimes(1);
+      // Looked for only when no such campaign took the message.
+      expect(mockFindKeywordCampaign).not.toHaveBeenCalled();
+      expect(mockAskToComment).not.toHaveBeenCalled();
+      expect(mockRunTriage).not.toHaveBeenCalled();
+    });
+
+    it("should never let an any-comment campaign answer a DM, even if the query returned it", async () => {
       mockPrisma.automation.findMany.mockResolvedValue([anyCommentCampaign]);
 
       const processor = getProcessor();
@@ -1638,6 +1672,35 @@ describe("DM Worker — a campaign re-sent because the link never came", () => {
       // The link went out: the one re-send of the day stays used.
       expect(mockReleaseResend).not.toHaveBeenCalled();
     });
+
+    // A tutorial offered in the conversation and taken: DM triage sends
+    // `reveal:`, and the link goes out whether they follow or not. Nobody who
+    // was just offered a link is told to follow first (the owner's rule,
+    // 2026-12-04).
+    it.each([false, null])(
+      "sends a link that was offered as text, with no follow check (follows: %s)",
+      async (follows) => {
+        mockGetUserFollowStatus.mockResolvedValue(follows);
+        const processor = getProcessor();
+        await processor(
+          createMockPostbackJob({
+            instagramAccountId: "ig_456",
+            userId: "commenter_999",
+            payload: "reveal:auto_789",
+            plainText: true,
+          })
+        );
+
+        expect(mockGetUserFollowStatus).not.toHaveBeenCalled();
+        expect(mockSendDirectMessageWithButton).not.toHaveBeenCalled();
+        expect(mockSendDirectMessageWithLinkButton).not.toHaveBeenCalled();
+        expect(mockSendDirectMessage).toHaveBeenCalledTimes(1);
+        expect(sentText()).toMatch(/https?:\/\/\S+abc123/);
+        expect(sentText()).not.toContain("追蹤");
+        expect(mockReleaseResend).not.toHaveBeenCalled();
+        expect(mockMarkOffered).not.toHaveBeenCalled();
+      }
+    );
 
     it("still sends the button to a follower when plain text was not asked for", async () => {
       mockGetUserFollowStatus.mockResolvedValue(true);

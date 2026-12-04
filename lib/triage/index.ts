@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/db/client";
-import { sendDirectMessage } from "@/lib/meta/client";
+import { getUserFollowStatus, sendDirectMessage } from "@/lib/meta/client";
 import { decryptToken } from "@/lib/meta/oauth";
 import { POSTBACK_JOB_NAME, getDMQueue } from "@/lib/queue/client";
 import { answerFromPages, isAiConfigured, type Turn } from "@/lib/triage/ai";
@@ -70,11 +70,16 @@ import { originalLine, writeLine, type LineKind } from "@/lib/triage/wording";
  *   "no questions" / "all clear" / "got it"  → the sign-off line
  *   "thanks"                                 → the thanks line
  *   a bare "ok" / "可以" / 👍                 → the sign-off line as well
- *   "I never got the link" / "no button",    → the link again if they follow,
- *     or "I followed you" typed out            the follow button if they do not
- *   "my link will not open"                  → "are you in Hong Kong?"; there,
- *                                              the Google Docs copy of the page;
- *                                              not there, the link again
+ *   "I never got the link" / "no button",    → the link again: to someone already
+ *     or "I followed you" typed out            talked with or sent a link, just
+ *                                              so; to anyone else if they follow,
+ *                                              and "follow first" if they do not
+ *   "my link will not open", a picture of    → "are you in Hong Kong?", unless
+ *     a page that will not open, or "I am      they have said; there, the Google
+ *     in Hong Kong" and no link                Docs copy of the page; not there,
+ *                                              the link again
+ *   a campaign keyword typed as a DM         → (keyword-dm.ts, before triage)
+ *                                              "comment it under the reel"
  *   "I do not get it" / "it is hard"         → "which step are you stuck on?"
  *   new to AI, asks where to begin           → the where-to-start line
  *   "can I do this on my phone?"             → the use-a-computer line
@@ -205,17 +210,19 @@ const REASON = {
   stillStuck: "問過哪一步卡住了，對方還是說不會",
   autoReply: "對方帳號的自動回覆，不用處理",
   openQuestion: "他前面的問題還在等你回，先不發收尾句",
-  missingLink: "對方說沒收到連結：有追蹤就重傳連結，沒追蹤就重傳按鈕那一則",
+  missingLink: "對方說沒收到連結：用純文字重傳一次",
   resentAlready: "今天已經重傳過一次，對方還是說沒收到",
   noCampaign: "找不到可以重傳的活動",
   queueFailed: "重傳沒有排進去",
   offerTaken: "問過要不要省額度的教學，對方說要",
   tutorial: "對方在問教學的事，照你說的通知你",
   tutorialTaken: "你問過要不要這支教學，對方說要，已經傳給他了",
-  followedTyped: "對方打字說已經追蹤了：有追蹤就傳連結，沒追蹤就重傳按鈕那一則",
+  followedTyped: "對方打字說已經追蹤了：把連結傳給他",
   disclosedJustNow: "剛剛才回答過是 AI 在回，不重複",
-  resentTold: "對方說沒收到連結，已經幫他重傳了：有追蹤的拿到連結，沒追蹤的拿到按鈕那一則",
-  followedTold: "對方打字說已經追蹤，已經幫他重傳了：有追蹤的拿到連結，沒追蹤的拿到按鈕那一則",
+  resentTold: "對方說沒收到連結，已經幫他重傳了：有追蹤的拿到連結，沒追蹤的先請他追蹤",
+  followedTold: "對方打字說已經追蹤，已經幫他重傳了：有追蹤的拿到連結，沒追蹤的先請他追蹤",
+  resentToldDirect: "對方說沒收到連結，之前聊過天或拿過連結，已經直接重傳給他了",
+  followedToldDirect: "對方打字說已經追蹤，之前聊過天或拿過連結，已經直接把連結傳給他了",
   merged: "對方接著又傳了新的，跟下一則一起回",
   switchedOff: "處理之前自動分流被關掉了",
   offerTakenMore: "問過要不要省額度的教學，對方說要，已經傳給他了；他同一則還說了別的，請你看一下",
@@ -249,7 +256,8 @@ const KIND_OF_LABEL = new Map<string, AttachmentKind>(
 // What the owner is told was done, when it was done without words.
 const DID = {
   resent: "已用純文字重傳他那支的連結（還沒追蹤的話，是先請他追蹤）",
-  tutorialSent: "已把那支教學傳給他（還沒追蹤的話，是先請他追蹤）",
+  resentDirect: "已用純文字直接重傳他那支的連結",
+  tutorialSent: "已把那支教學傳給他",
   docsSent: "已把那一頁的 Google 文件版連結傳給他",
 } as const;
 
@@ -280,6 +288,23 @@ const SAME_LINE: Record<string, string[]> = {
 
 // What the sender was told counts as part of the conversation so far.
 const SAID = new Set(["REPLIED", "SENT_BY_OWNER"]);
+
+// Turns the bot took that dealt only with getting the link, or were a
+// pleasantry. Having had one does not make someone "already talked with"
+// (see isKnown): a stranger who never followed would otherwise get past the
+// follow check by saying "I never got it" twice.
+const NOT_A_CONVERSATION = [
+  "missing_link",
+  "followed",
+  "ask_region",
+  "keyword",
+  "no_problem",
+  "ack",
+  "thanks",
+];
+
+// How far back what a person said about where they are is remembered.
+const REGION_MEMORY_TURNS = 20;
 
 const SHORT_MESSAGE_MAX_CHARS = 60;
 const ASKS_SOMETHING = /[?？嗎吗]|請問|请问|怎麼|怎么|為什麼|为什么|如何/;
@@ -1127,20 +1152,111 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
     return sayOnce("wants_human", "handoff", reason, "owner-already-told");
   };
 
-  // Send a campaign's link to this person. The worker checks whether they
-  // follow: a confirmed follower gets the link, anyone else is asked to
-  // follow first and to say so. Both go out as plain text, not as the
+  // Whether this person is someone already talked with, or already sent a
+  // link. The owner's rule (12-04): their link is simply sent again, with no
+  // "follow me first". A link delivered once (a `reveal:` row) means they
+  // followed then, or took an offer. A turn of the conversation counts when
+  // the owner sent it, or when the bot's reply was about something other than
+  // getting the link (NOT_A_CONVERSATION). Looked up at most once. When it
+  // cannot be told, they are not: the follow check is the safe side.
+  let knownLookup: Promise<boolean> | null = null;
+  const isKnown = () =>
+    (knownLookup ??= (async () => {
+      const [links, turns] = await Promise.all([
+        prisma.dmLog.count({
+          where: {
+            instagramAccountId: account.id,
+            commenterId: senderId,
+            status: "SENT",
+            commentId: { startsWith: "reveal:" },
+          },
+        }),
+        prisma.triageLog.count({
+          where: {
+            instagramAccountId: account.id,
+            senderId,
+            id: { notIn: ownRows },
+            OR: [
+              { action: "SENT_BY_OWNER" },
+              { action: "REPLIED", category: { notIn: NOT_A_CONVERSATION } },
+            ],
+          },
+        }),
+      ]);
+      return links + turns > 0;
+    })().catch((error) => {
+      console.error("[Triage] Could not tell whether the person is known:", error);
+      return false;
+    }));
+
+  // Whether Instagram says they follow the account. Asked only where nothing
+  // else settles it; unknown counts as no.
+  const followsNow = async (): Promise<boolean> => {
+    if (!account.accessToken) return false;
+    try {
+      return (await getUserFollowStatus(decryptToken(account.accessToken), senderId)) === true;
+    } catch (error) {
+      console.error("[Triage] Could not check a follow:", error);
+      return false;
+    }
+  };
+
+  // Where this person has said they are, the newest word on it first: this
+  // message, then what they wrote before, today or earlier (his rule, 12-04:
+  // someone who has already said they are in Hong Kong is not asked again).
+  // A Google Docs copy sent to them before counts as Hong Kong: that is what
+  // they answered then. Null when they never said.
+  type Region = "hk" | "not_hk" | "elsewhere";
+  const regionOf = (text: string | null | undefined): Region | null =>
+    !text
+      ? null
+      : saysInMacauOrMainland(text)
+        ? "elsewhere"
+        : saysNotInHongKong(text)
+          ? "not_hk"
+          : saysInHongKong(text)
+            ? "hk"
+            : null;
+  let regionLookup: Promise<Region | null> | null = null;
+  const regionSaid = () =>
+    (regionLookup ??= (async (): Promise<Region | null> => {
+      const now = regionOf(messageText);
+      if (now) return now;
+      const earlier = await prisma.triageLog.findMany({
+        where: { instagramAccountId: account.id, senderId, id: { notIn: ownRows } },
+        orderBy: { createdAt: "desc" },
+        take: REGION_MEMORY_TURNS,
+        select: { messageText: true, action: true, replyText: true },
+      });
+      for (const turn of earlier) {
+        if (SAID.has(turn.action) && /docs\.google\.com/i.test(turn.replyText ?? "")) return "hk";
+        const said = regionOf(turn.messageText);
+        if (said) return said;
+      }
+      return null;
+    })().catch((error): Region | null => {
+      console.error("[Triage] Could not read where the person said they are:", error);
+      return regionOf(messageText);
+    }));
+
+  // Send a campaign's link to this person, as plain text, not as the
   // campaign's buttons: Instagram on a computer does not show those, and
   // "I cannot open it on my computer" is one of the reasons to be here.
-  // `offer` is the offer this send fulfils; it is opened again for someone
-  // who has to follow first, so that their "I followed" still gets it.
+  //
+  // `direct` sends the link as it is, follower or not: a link offered in the
+  // conversation and taken, and a link asked for again by someone already
+  // talked with or sent a link. Offering someone a link, or chatting with
+  // them, and then telling them to follow first is not how the owner talks to
+  // people (his rules, 2026-12-04). Anyone else's "it never came" goes
+  // through the campaign's follow check: the worker sends a confirmed
+  // follower the link, and asks anyone else to follow first and to say so.
   const sendCampaign = async (
     category: string,
     automationId: string,
     mark: string,
     reason: string,
     pageKey: string | null = null,
-    offer: string | null = null
+    direct = false
   ): Promise<TriageOutcome> => {
     if (await atDailyCap()) {
       await notify(REASON.cap);
@@ -1149,17 +1265,14 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
     if (mode === "dry_run") {
       return record(category, "DRY_RUN", { replyText: mark, pageKey, reason });
     }
+    // `reveal:` is the worker's "send the link", with no follow check.
+    const send = direct
+      ? { payload: `reveal:${automationId}`, plainText: true }
+      : { payload: `followcheck:${automationId}`, strictFollow: true, plainText: true };
     try {
       await getDMQueue().add(
         POSTBACK_JOB_NAME,
-        {
-          instagramAccountId: account.instagramId,
-          userId: senderId,
-          payload: `followcheck:${automationId}`,
-          strictFollow: true,
-          plainText: true,
-          ...(offer ? { offer } : {}),
-        },
+        { instagramAccountId: account.instagramId, userId: senderId, ...send },
         { jobId: `triage_send_${automationId}_${logId}` }
       );
     } catch (error) {
@@ -1171,7 +1284,9 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
 
   // "I never got the link", or "I followed you" typed out by someone who did
   // not tap the button again. Sent once; a second time means the re-send did
-  // not help, and the owner looks.
+  // not help, and the owner looks. Someone already talked with, or sent a
+  // link before, gets it straight away (his rule, 12-04); anyone else through
+  // the follow check.
   const resendLink = async (
     category: "missing_link" | "followed",
     reason: string,
@@ -1185,28 +1300,46 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
     ) {
       return escalate(category, REASON.resentAlready);
     }
-    const outcome = await sendCampaign(category, campaign.id, RESEND_MARK, reason);
+    const direct = await isKnown();
+    const outcome = await sendCampaign(category, campaign.id, RESEND_MARK, reason, null, direct);
     // Handled, and the owner hears of it all the same: he asked to (11-26).
     if (outcome.action === "REPLIED") {
-      await tellOwner(category === "followed" ? REASON.followedTold : REASON.resentTold, {
+      const told = direct
+        ? category === "followed"
+          ? REASON.followedToldDirect
+          : REASON.resentToldDirect
+        : category === "followed"
+          ? REASON.followedTold
+          : REASON.resentTold;
+      await tellOwner(told, {
         seen,
-        handled: { kind: "did", text: DID.resent },
+        handled: { kind: "did", text: direct ? DID.resentDirect : DID.resent },
       });
     }
     return outcome;
   };
 
   // Someone in Hong Kong whose link will not open: the Google Docs copy of
-  // their page (see region.ts). It goes only to someone the link itself was
-  // sent to, so that it is no way around the campaign's follow check; anyone
-  // else gets the campaign's own message again, which makes that check. A
-  // page with no Docs copy yet is the owner's to answer.
+  // their page (see region.ts). It is no way around the campaign's follow
+  // check: it replaces a link that surely reached them, or goes to someone
+  // who follows or is already talked with; anyone else gets the campaign's
+  // own message again, which makes that check. A page with no Docs copy yet
+  // is the owner's to answer.
   const sendDocs = async (reason: string, seen: string | null = null): Promise<TriageOutcome> => {
-    // The campaign whose link was sent to them last: that is the link that
-    // will not open. One campaign can hand out a tutorial in two languages,
-    // and the copy of either page will do. The copy of an older campaign's
-    // page will not: it is a different tutorial.
-    const latest = priorLogs.find((log) => (log.commentId ?? "").startsWith("reveal:"));
+    // The campaign whose link went to them last: that is the link that will
+    // not open. A link sent the moment they commented, because they followed
+    // already, leaves no row that says it was the link: the newest campaign's
+    // row stands for it when they follow, or are someone already talked with.
+    // Failing that, the newest link that surely reached them (a `reveal:`
+    // row). One campaign can hand out a tutorial in two languages, and the
+    // copy of either page will do. The copy of an older campaign's page will
+    // not: it is a different tutorial.
+    const delivered = (log: PriorLog) => (log.commentId ?? "").startsWith("reveal:");
+    const newest = priorLogs[0];
+    const latest =
+      newest && (delivered(newest) || (await isKnown()) || (await followsNow()))
+        ? newest
+        : priorLogs.find(delivered);
     const links = new Set(latest?.automation.trackedLinks.map((link) => link.destinationUrl));
     const pages = (await loadPages()).filter((page) => page.url !== null && links.has(page.url));
     if (pages.length === 0) return resendLink("missing_link", reason, seen);
@@ -1227,17 +1360,12 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
 
   // "My link will not open." The owner's rule (11-30): ask whether they are
   // in Hong Kong before anything is sent. Not asked of someone who has said
-  // where they are, and not asked twice in a day.
+  // where they are, now or before (12-04), and not asked twice in a day.
   const linkWontOpen = async (reason: string, seen: string | null = null): Promise<TriageOutcome> => {
-    const theirWords = [
-      messageText,
-      ...(await loadHistory()).filter((turn) => turn.from === "them").map((turn) => turn.text),
-    ].join("\n");
-    if (saysInMacauOrMainland(theirWords)) {
-      return escalate("missing_link", REASON.elsewhere, { seen });
-    }
-    if (saysNotInHongKong(theirWords)) return resendLink("missing_link", reason, seen);
-    if (saysInHongKong(theirWords)) return sendDocs(REASON.inHongKong, seen);
+    const region = await regionSaid();
+    if (region === "elsewhere") return escalate("missing_link", REASON.elsewhere, { seen });
+    if (region === "not_hk") return resendLink("missing_link", reason, seen);
+    if (region === "hk") return sendDocs(REASON.inHongKong, seen);
     // Asked, and this is not an answer: the owner looks.
     if (askedRegion) return escalate("missing_link", REASON.regionAskedAlready, { seen });
     if ((await saidToday(["ask_region"])) > 0) return resendLink("missing_link", reason, seen);
@@ -1258,11 +1386,19 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
 
   // "I cannot get my link" is two things. It never came, or there is no
   // button: sending it again as text settles that. It will not open: sending
-  // it again settles nothing for someone in Hong Kong.
-  const cannotGetLink = (reason: string, seen: string | null = null): Promise<TriageOutcome> =>
-    saysWontOpen(messageText)
+  // it again settles nothing for someone in Hong Kong, so where they are
+  // comes first. The owner's rule (12-04): "it will not open" in words, a
+  // picture of a page that will not open (`wontOpen`, the model's reading of
+  // it), and someone who has said they are in Hong Kong all go that way.
+  const cannotGetLink = async (
+    reason: string,
+    seen: string | null = null,
+    wontOpen = false,
+    category: "missing_link" | "followed" = "missing_link"
+  ): Promise<TriageOutcome> =>
+    wontOpen || saysWontOpen(messageText) || (await regionSaid()) === "hk"
       ? linkWontOpen(reason, seen)
-      : resendLink("missing_link", reason, seen);
+      : resendLink(category, reason, seen);
 
   // The running campaign that delivers a tutorial page, if there is one.
   const findCampaignForPage = async (key: string): Promise<string | null> => {
@@ -1354,7 +1490,7 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
 
     const seen = written.seen || null;
     const why = written.why || reason;
-    if (written.resend) return cannotGetLink(why, seen);
+    if (written.resend) return cannotGetLink(why, seen, written.wontOpen);
     if (written.owner) {
       // His to answer. The draft the model wrote for him goes under the
       // notice, to send or to change (his rule, 12-02): nothing goes out
@@ -1512,7 +1648,7 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
           TUTORIAL_MARK,
           REASON.offerTaken,
           null,
-          "quota"
+          true
         );
         // The rest of what they wrote is the owner's to answer.
         if (more && outcome.action === "REPLIED") await notify(REASON.offerTakenMore);
@@ -1526,7 +1662,7 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
         OFFERED_MARK,
         REASON.tutorialTaken,
         offered,
-        offered
+        true
       );
       // The owner asked to hear about everything to do with tutorials. When
       // the message says more than yes, the rest is his to answer.
@@ -1563,11 +1699,16 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
   ) {
     return sendDocs(REASON.inHongKong);
   }
-  if (canned === "missing_link") return resendLink("missing_link", REASON.missingLink);
+  // "It never came": sent again, unless they are in Hong Kong, where the link
+  // would not open anyway (cannotGetLink).
+  if (canned === "missing_link") return cannotGetLink(REASON.missingLink);
   // Someone who types that they followed is waiting for the link the button
   // would have sent: the owner's rule (11-25) is to send it, not to explain
-  // the button.
-  if (canned === "followed") return resendLink("followed", REASON.followedTyped);
+  // the button. Someone who has said they are in Hong Kong gets the copy
+  // that opens there.
+  if (canned === "followed") {
+    return cannotGetLink(REASON.followedTyped, null, false, "followed");
+  }
   // A bare "可以" or 👍 is nearly always the answer to "does that make sense?",
   // so it closes the same way as "no questions". Said once: if the line has
   // already gone out, the acknowledgement of it is left alone.

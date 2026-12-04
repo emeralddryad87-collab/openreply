@@ -6,16 +6,16 @@ Handles the inbound DMs that no campaign keyword claimed.
 |---|---|
 | "no questions", "all clear", "got it" (沒問題, 都很清楚, 都理解, 了解, …) | a sign-off line. The owner's own: 好的 如果有任何問題都歡迎來問我~ |
 | "thanks" (謝謝, thanks, …) | a thanks line. The owner's own: 不用客氣~ 有問題都可以問我 — or just 不用客氣~ when a line that already invited questions went out in the last ten minutes |
-| a campaign keyword, or a plain request for it (PDF, 外掛, 請問外掛呢？) | answered by that campaign itself — follow gate, link button and follow-up — as if they had commented it. Once a day per person; a second ask goes to the owner. "外掛打不開" is not a request and goes to the owner too. |
-| "I never got the link", "there is no button", "I cannot see it on my computer" (沒收到, 沒有按鈕, 找不到連結, 電腦看不到連結, …), or "I followed you" typed instead of tapping the button (已追蹤, 您好! 我已追蹤, …) | the link of their latest running campaign is sent again, as plain text. A confirmed follower gets the link; anyone else is asked, in text, to follow and to type 已追蹤, which then gets it. Once a day per person and campaign; a second time goes to the owner. The owner is told of every re-send (his rule, 11-26). |
-| "my link will not open" (連結打不開, 開不到, 點不進去, can't open it) | asked first whether they are in Hong Kong. The owner's own: 請問你人在香港嗎？ There (or said so already): the Google Docs copy of their page, behind 這是 Google 文件版 香港也打得開～ Not there: the link again, as in the row above. Macau, mainland China, or a page with no Docs copy yet: the owner is notified. See "A link that will not open" (his rule, 11-30). |
+| a campaign keyword, or a plain request for it (PDF, 外掛, 請問外掛呢？) | no link: the person is asked to leave that comment under the reel, with the reel's address — 麻煩你到這支影片下面留言「PDF」 就會自動收到連結了 — and the comment then gets the campaign's own reply, follow check included (his rule, 12-04: 叫他去留言去拿). Handled before triage, in `lib/triage/keyword-dm.ts`, for anyone, and logged as a triage turn of kind `keyword`. Once a day per person and campaign; a second ask the same day is handled like any other message. "外掛打不開" is not a request and goes on to triage, and neither is "我留言了 PDF": they did comment, and the link never came. A campaign whose own "also reply to DMs" toggle is on still answers its keywords itself. |
+| "I never got the link", "there is no button", "I cannot see it on my computer" (沒收到, 沒有按鈕, 找不到連結, 電腦看不到連結, …), or "I followed you" typed instead of tapping the button (已追蹤, 您好! 我已追蹤, …) | the link of their latest running campaign is sent again, as plain text. Someone already talked with — the owner, or the bot about anything but getting the link, replied to them before — or already sent a link by button, re-send or offer, simply gets it (his rule, 12-04). Anyone else: a confirmed follower gets the link; anyone else is asked, in text, to follow and to type 已追蹤, which then gets it. Someone who has said they are in Hong Kong gets the Google Docs copy instead (next row). Once a day per person and campaign; a second time goes to the owner. The owner is told of every re-send (his rule, 11-26). |
+| "my link will not open" (連結打不開, 開不到, 點不進去, can't open it), a screenshot of a page that will not open, or "I am in Hong Kong" about their link | asked first whether they are in Hong Kong, unless they have said where they are, now or in an earlier conversation (a Docs copy sent to them before counts as Hong Kong; his rule, 12-04). The owner's own: 請問你人在香港嗎？ There (or said so already): the Google Docs copy of their page, behind 這是 Google 文件版 香港也打得開～ Not there: the link again, as in the row above. Macau, mainland China, or a page with no Docs copy yet: the owner is notified. See "A link that will not open" (his rule, 11-30). |
 | a bare acknowledgement (可以, 好的, ok, 👍) | the same sign-off line: it is nearly always the answer to "does that make sense?" |
 | "not hard", "will try later" (不會, 還好, 等下才試試, 還沒試) | the same sign-off line |
 | "I do not get it", "it is hard" (不知道如何使用, 看不懂, 覺得難), with no word about which part | asked which step, and for a screenshot. The owner's own: 請問你是哪一步卡住了呢？可以截圖給我看嘛？ Still stuck after that: the owner is notified. |
 | new to AI tools and asks where to begin | told where to start. The owner's own: 你可以先想一下你現在目前遇到最麻煩可是又最繁雜的手頭工作… |
 | asks whether it can be done on a phone | told it takes a computer. The owner's own: 這個要用電腦才能做 手機目前沒辦法～ |
-| their Claude quota keeps running out | an offer: 我有做過省額度的教學 如果要的話我可以把連結傳給你～ A yes sends the campaign of the quota tutorial (`QUOTA_TUTORIAL_PAGE_KEY`), with the same follow check as above. Not offered to someone who already holds that page, or when its campaign is not running: the owner is notified instead. |
-| wants to learn a topic, asks whether there is a tutorial on one, asks to be taught (可以教我影片剪輯嗎, 可以出一集教 Gemini 嗎) | the model is given the list of tutorials the owner can send right now and offers the one that fits (我有做過剪片的教學哦，要的話我把連結傳給你～). It never claims a tutorial that is not on the list and never recommends a tool he has not taught. The person's "yes" sends them that tutorial through its campaign, however the yes is said: a list settles the plain ones, and the model reads the rest (see "A yes, however it is said"). The owner is told of every one of these (his rule, 11-26). |
+| their Claude quota keeps running out | an offer: 我有做過省額度的教學 如果要的話我可以把連結傳給你～ A yes sends the link of the quota tutorial's campaign (`QUOTA_TUTORIAL_PAGE_KEY`) as text, with no follow check: someone who was offered a link is never told to follow first (his rule, 12-04). Not offered to someone who already holds that page, or when its campaign is not running: the owner is notified instead. |
+| wants to learn a topic, asks whether there is a tutorial on one, asks to be taught (可以教我影片剪輯嗎, 可以出一集教 Gemini 嗎) | the model is given the list of tutorials the owner can send right now and offers the one that fits (我有做過剪片的教學哦，要的話我把連結傳給你～). It never claims a tutorial that is not on the list and never recommends a tool he has not taught. The person's "yes" sends them that tutorial's link, as text and with no follow check (his rule, 12-04), however the yes is said: a list settles the plain ones, and the model reads the rest (see "A yes, however it is said"). The owner is told of every one of these (his rule, 11-26). |
 | a picture | the model looks at it — a screenshot of what went wrong is usually the whole question — and the message is answered like any other the page does not settle. The notice says what the picture showed. Sent with a line of text, the two are answered as one. |
 | a video, a voice note or a file | no reply; the owner is notified (the model cannot open these) |
 | the other account's own auto-reply (an away message, a bot menu, "此為系統自動訊息") | nothing: no reply and no notice. It is still written to the log. |
@@ -192,12 +192,17 @@ Roll out in that order. The same panel shows what to check between steps:
   troubleshooting reply can name one; a name whose ending is a top-level
   domain too (`install.sh`, `readme.md`) still counts as one. A tutorial
   page's own address is never handed out by a reply either: it is the
-  campaign's to send, after its follow check.
+  campaign's to send (after its follow check, unless it was offered in the
+  conversation and taken: then it is simply sent, his rule of 12-04).
 - A screenshot is asked for only when the person says something went wrong,
   never in reply to a "can it / does it / how much" question.
-- A link is re-sent once a day per person and campaign, and only a confirmed
-  follower gets it: nobody tapped "I'm following" there, so a follow status
-  Instagram will not confirm gets the request to follow, not the link. Both go
+- A link is re-sent once a day per person and campaign. To someone not yet
+  talked with and never sent a link, only a confirmed follower gets it:
+  nobody tapped "I'm following" there, so a follow status Instagram will not
+  confirm gets the request to follow, not the link. Turns that only dealt
+  with the link (a re-send, the Hong Kong question, a keyword) and
+  pleasantries do not make someone "talked with", or a stranger could get
+  past the follow check by asking twice. Both go
   out as plain text: Instagram on a computer does not show the button template
   a campaign's own messages use (Meta documents it as unavailable on the web),
   and "I cannot open it on my computer" is why many of these people write.
@@ -302,7 +307,7 @@ reply guide. It decides one of three things:
 | It says | What happens |
 |---|---|
 | the message is the owner's (`owner`) | nothing is sent; the owner is notified, with the draft the model wrote for him under the notice (see "Drafts and the buttons under a notice"). His list is in the guide (collaborations, prices, courses, whether Claude can be used in Hong Kong / Macau / mainland China), and the rules add: a favour asked of him, a thread he had in private, a complaint, an advertisement, anything it is not sure of. |
-| the person cannot get or open their link (`resend`) | it never came: the campaign's link is sent again as plain text, with the follow check. It will not open: see "A link that will not open". |
+| the person cannot get or open their link (`resend`) | it never came: the campaign's link is sent again as plain text (straight away to someone already talked with, otherwise with the follow check). It will not open — the words say so, or the picture shows a page that will not open (`wontOpen`) — or they said they are in Hong Kong: see "A link that will not open". |
 | a reply | it is sent, and the owner is told what was said |
 
 What is checked before a reply is sent, whatever the model wrote:
@@ -349,16 +354,23 @@ Someone there who wrote "the link will not open" used to get the same link
 again, as text. The owner's rule (11-30):
 
 1. "It will not open" is told apart from "it never came" by its wording
-   (`saysWontOpen` in `lib/triage/region.ts`), once the sorting step or the
-   reply writer has said the message is about the link.
+   (`saysWontOpen` in `lib/triage/region.ts`) or, for a picture, by the reply
+   writer (`wontOpen`), once the sorting step or the reply writer has said the
+   message is about the link. Someone who has said they are in Hong Kong is
+   on this path whatever they wrote, "it never came" and 已追蹤 included
+   (his rule, 12-04).
 2. The person is asked 請問你人在香港嗎？ Nothing else is sent yet. The
    question stays open for twelve hours and is asked once a day.
 3. Not in Hong Kong: the link is sent again, as before.
-4. In Hong Kong, or they had said so already that day: they are sent
+4. In Hong Kong, or they had said so already — this message, or any of
+   their last twenty turns; the newest word on where they are counts, and a
+   Docs copy sent to them before counts as Hong Kong: they are sent
    這是 Google 文件版 香港也打得開～ and the address of the Google Docs copy of
-   the page they were sent most recently. It goes only to someone the link
-   itself was sent to, so that it is no way around the follow check; anyone
-   else gets the campaign's own message.
+   the page they were sent most recently. It is no way around the follow
+   check: it goes for a link that surely reached them (a `reveal:` row), or,
+   for a link sent the moment they commented, to someone Instagram says
+   follows or who was already talked with; anyone else gets the campaign's
+   own message.
 5. Macau or mainland China, a page with no Docs copy yet, or "it still will
    not open" in place of an answer: the owner is notified.
 
