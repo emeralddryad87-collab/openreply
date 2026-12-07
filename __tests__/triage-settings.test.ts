@@ -210,10 +210,16 @@ describe("GET /api/triage", () => {
 
   // The Google Docs copy of a page is filed in the page table too. It is the
   // same page in another place, not one more page the model answers from.
-  it("does not count a page's Google Docs copy as a page", async () => {
+  // So is the owner's script for his paid service (lib/triage/course.ts),
+  // which is not a page at all.
+  it("counts neither a page's Google Docs copy nor the course script as a page", async () => {
     await GET();
     expect(mockPrisma.instagramAccount.findMany.mock.calls[0][0].select._count).toEqual({
-      select: { triagePages: { where: { NOT: { key: { endsWith: "::docs" } } } } },
+      select: {
+        triagePages: {
+          where: { NOT: [{ key: { endsWith: "::docs" } }, { key: "course::script" }] },
+        },
+      },
     });
   });
 

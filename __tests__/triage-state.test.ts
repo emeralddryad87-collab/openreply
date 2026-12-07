@@ -57,6 +57,7 @@ import {
   markOffered,
   getEditPrompt,
   getLastOwnerReplyAt,
+  getCourse,
   getNoticeThread,
   getWorkerCapabilities,
   handedOffRecently,
@@ -67,6 +68,7 @@ import {
   markAskedHuman,
   markAskedRegion,
   markBotActivity,
+  markCourse,
   markHandoff,
   ownerRepliedRecently,
   recordEcho,
@@ -353,6 +355,33 @@ describe("an offer waiting for a yes", () => {
   it("is not the same question as 'do you want the owner?'", async () => {
     await markOffered("ig_1", "user_1", "quota");
     expect(await wasAskedHuman("ig_1", "user_1")).toBe(false);
+  });
+});
+
+describe("where a talk about the owner's paid service stands", () => {
+  it("is remembered per conversation, for a week from the last step", async () => {
+    expect(await getCourse("ig_1", "user_1")).toBeNull();
+    await markCourse("ig_1", "user_1", "intro");
+    expect(await getCourse("ig_1", "user_1")).toBe("intro");
+    expect(await getCourse("ig_1", "user_2")).toBeNull();
+    expect(await getCourse("ig_2", "user_1")).toBeNull();
+    vi.advanceTimersByTime(6 * 24 * HOUR);
+    await markCourse("ig_1", "user_1", "form");
+    vi.advanceTimersByTime(6 * 24 * HOUR);
+    expect(await getCourse("ig_1", "user_1")).toBe("form");
+    vi.advanceTimersByTime(2 * 24 * HOUR);
+    expect(await getCourse("ig_1", "user_1")).toBeNull();
+  });
+
+  it("is nothing when what is stored is not a step", async () => {
+    await fakeRedis.set("triage:course:ig_1:user_1", "sold");
+    expect(await getCourse("ig_1", "user_1")).toBeNull();
+  });
+
+  it("is not one of the reasons to stay quiet for someone", async () => {
+    await markCourse("ig_1", "user_1", "invited");
+    expect(await ownerRepliedRecently("ig_1", "user_1")).toBe(false);
+    expect(await handedOffRecently("ig_1", "user_1")).toBe(false);
   });
 });
 

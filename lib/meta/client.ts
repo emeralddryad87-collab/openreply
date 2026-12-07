@@ -284,6 +284,33 @@ export async function getUserFollowStatus(
 }
 
 /**
+ * The username of a user (by their IGSID), via the same profile API, for
+ * someone no campaign has a name on file for. Null when Meta does not say.
+ * Never throws.
+ */
+export async function getUserName(
+  accessToken: string,
+  recipientId: string
+): Promise<string | null> {
+  const url = new URL(`${instagramGraphBase()}/${recipientId}`);
+  url.searchParams.set("fields", "username,name");
+
+  try {
+    const response = await fetch(url.toString(), {
+      method: "GET",
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!response.ok) return null;
+    const data = await response.json();
+    const username = typeof data?.username === "string" ? data.username.trim() : "";
+    const name = typeof data?.name === "string" ? data.name.trim() : "";
+    return username || name || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * A tappable web_url button in a DM button template. Instagram's button
  * template supports up to 3 buttons; titles are capped at 20 chars by Meta.
  */

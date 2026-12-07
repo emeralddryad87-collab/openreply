@@ -23,7 +23,8 @@ Handles the inbound DMs that no campaign keyword claimed.
 | "is this an AI?" / "is this the real person?" | always told yes, and asked whether they want the owner. The owner's own: 是的 這是 AI 自動回覆～你是想找本人嗎？ A yes hands the conversation to the owner; a no gets the sign-off line. Asked again within ten minutes, the line is not repeated: whatever else that message asks goes to the owner. |
 | asks for the owner in person | the owner is notified, and the person is told so. The owner's own: 好的 已經幫你轉給本人了～ Nothing more is sent to that person for 24 hours. |
 | anything else the page does not answer: how a tool works, what an error means, small talk | the model answers it, in the owner's voice, when it is sure, and the owner is told what was said (his rule, 11-29; see "What the page does not answer") |
-| collaboration, prices, the owner's courses, a favour asked of him, a complaint, anything the model is not sure of | no reply; the owner is notified |
+| asks about the owner's paid service: a course, coaching, consulting, how to sign up, what it costs | answered from his script, one step at a time, when he has filed one, and he is told of every step (his rule, 12-07; see "The owner's paid service"). With no script on file: no reply; the owner is notified. |
+| collaboration, prices, a favour asked of him, a complaint, anything the model is not sure of | no reply; the owner is notified |
 
 What each of these lines says is fixed: the owner decided it, and it is written
 in his reply guide with the sentence he would use. Its words are not. In 全開
@@ -151,7 +152,9 @@ Roll out in that order. The same panel shows what to check between steps:
 
 - Only people this account sent a campaign DM to in the last
   `TRIAGE_ELIGIBLE_DAYS` (default 14) are eligible. Everyone else is not replied
-  to, not notified about and not logged.
+  to, not notified about and not logged. One exception, and only with a script
+  on file: someone who asks about the owner's paid service (see "The owner's
+  paid service").
 - Replies to Stories are left alone.
 - Each message is claimed with a log row before anything is sent, so a repeated
   job can never send twice.
@@ -395,6 +398,94 @@ approved it, so nobody else would know.
 
 In 試跑 and 只開固定回覆 the request is not made, and the owner is notified as
 before.
+
+## The owner's paid service
+
+Until 2026-12-07 a message about the owner's course or coaching was his alone.
+His rule from that day: the system answers it, in his words and in his order
+(`lib/triage/course.ts`).
+
+| They | The reply | The talk is then at |
+|---|---|---|
+| ask about the service | thanks, what the service is, "what line of work are you in?" | `intro` |
+| say their line of work | "then here is where it could help you": four points, numbered, and "shall we talk online?" | `invited` |
+| say yes | the booking form's address, and "confirm the email you get" | `form` |
+| say it is filled in | "see you then" | `done` |
+| would rather not, at any step | one closing line | `done` |
+| ask what it costs | no figure: "that depends on what you need, we will go over it on the call", and the invitation all the same | |
+| ask whether it is online | "all online" | |
+| ask anything else about it | no reply by itself: the owner gets the message, with a draft | |
+
+The words are the owner's script. It is not in this repository, which is
+public: it is filed as one row of the page table, under the key
+`course::script`, from a JSON file kept beside the landing pages:
+
+```
+npx tsx scripts/triage-sync-course.ts --file triage-pages/course.json           # preview
+npx tsx scripts/triage-sync-course.ts --file triage-pages/course.json --write   # save
+npx tsx scripts/triage-sync-course.ts --remove --write                          # switch it off
+```
+
+**With no script on file the feature is off**, and every message is handled
+exactly as before. The script is refused if a line is missing, if the form line
+has no `{link}` for the address, if the address is not https, or if a reply it
+makes could not fit in one Instagram message. The row is not a page: it has no
+address and no keywords, nothing that looks for pages finds it, and the
+Settings page does not count it.
+
+A model does two things only (one request, `readCourseTurn`):
+
+- it reads which step a message is. A message is shown to it when the person is
+  in such a talk, or when the message names something of the service (課程, 陪跑,
+  顧問, 報名, 企業, 導入, …). Everything else never reaches it;
+- once a line of work is named, it writes the four points for it, from the list
+  of what the service does that the script carries. Each point is checked
+  before it is used: no address, no promised figure ("saves 10 hours"), no
+  money, no simplified characters, no emoji, 8 to 90 characters. Four good
+  points or none: with fewer, the message is the owner's.
+
+It never writes a whole reply, never names a price, and never sends an
+address: the one address is the script's own. A plain yes or no to the
+invitation is settled by the same lists that settle every yes and no, with no
+model asked. A step the model cannot read is never taken: in the middle of a
+talk the owner is told, and before one the message is handled as it always was.
+
+How it sounds (his rule): no "～", no "哦", no emoji but a check mark, and
+numbered points. The script's lines go out exactly as he wrote them. Anything
+else said to someone in such a talk, and any draft, is held to the same plain
+voice (`plainVoice` in `lib/triage/reply-text.ts`).
+
+Which step a talk is at is remembered per person for seven days from the last
+step (`triage:course:` in Redis). Once it is `done`, the script says nothing
+more to that person.
+
+The owner is told of every step, with what was sent, and the phone rings for
+the first one. "暫停 AI 回覆" under the notice takes the conversation from the
+script, like any other. A line of the script is not counted against the day's
+replies to a person; the script has its own limit (`COURSE_DAILY_REPLIES`, 8 a
+day), and past it the owner takes over.
+
+### Someone who was never sent a campaign
+
+They are answered too (his rule), and this is the one case in which triage
+touches a person no campaign wrote to:
+
+- their message is taken only if it names something of the service (for them a
+  bare "what do you charge?" counts as well), if they are already in such a
+  talk, or if a message of theirs that was taken is still waiting its turn. A
+  picture opens nothing, and nothing is opened with someone the owner is
+  already answering by hand;
+- if the model then says the message is about something else, or cannot say,
+  the message is **forgotten**: its log row is deleted, nobody is told, nothing
+  is sent. A private conversation still leaves nothing in this app's tables;
+- once they are in a talk, whatever else they write is never answered by
+  itself. A thank-you gets the usual line; anything more goes to the owner as a
+  draft. No link is ever re-sent to them: no campaign sent them one;
+- the notice names them by the username Instagram gives for them
+  (`getUserName`), since no campaign has it on file.
+
+Only in 全開, and only with a model set up: in 試跑 and 只開固定回覆 the script
+is not used at all.
 
 ## Drafts and the buttons under a notice
 

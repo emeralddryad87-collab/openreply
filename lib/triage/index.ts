@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/db/client";
-import { getUserFollowStatus, sendDirectMessage } from "@/lib/meta/client";
+import { getUserFollowStatus, getUserName, sendDirectMessage } from "@/lib/meta/client";
 import { decryptToken } from "@/lib/meta/oauth";
 import { POSTBACK_JOB_NAME, getDMQueue } from "@/lib/queue/client";
 import { answerFromPages, isAiConfigured, type Turn } from "@/lib/triage/ai";
@@ -14,10 +14,21 @@ import {
   looksLikeAutoReply,
   saysThanks,
 } from "@/lib/triage/classify";
+import {
+  PLAIN_READ,
+  asksAboutCourse,
+  loadCourseScript,
+  planCourseReply,
+  readCourseTurn,
+  type CourseRead,
+  type CourseScript,
+  type CourseStepKind,
+} from "@/lib/triage/course";
 import { dropPendingDrafts } from "@/lib/triage/draft-store";
 import {
   BATCH_WINDOW_SECONDS,
   CANNED_REPLIES,
+  COURSE_DAILY_REPLIES,
   DISCLOSURE_REPEAT_SECONDS,
   INVITE_REPEAT_SECONDS,
   OPEN_QUESTION_SECONDS,
@@ -38,20 +49,23 @@ import {
   saysWontOpen,
 } from "@/lib/triage/region";
 import { writeReply } from "@/lib/triage/reply";
-import { KEEPS_ALL, inHisVoice, voiceTurn } from "@/lib/triage/reply-text";
-import type { NoticeDraft } from "@/lib/triage/state";
+import { KEEPS_ALL, inHisVoice, plainVoice, voiceTurn } from "@/lib/triage/reply-text";
+import type { CourseStage, NoticeDraft } from "@/lib/triage/state";
 import {
   claimResend,
   clearAskedHuman,
   clearAskedRegion,
   clearOffered,
   getAttachmentUrls,
+  getCourse,
   getOffered,
   handedOffRecently,
   isPaused,
+  isQuietFor,
   markAskedHuman,
   markAskedRegion,
   markBotActivity,
+  markCourse,
   markHandoff,
   markOffered,
   ownerRepliedRecently,
@@ -98,8 +112,11 @@ import { originalLine, writeLine, type LineKind } from "@/lib/triage/wording";
  *   wants the owner (or says yes to that)    → the owner is told; one line says so
  *   anything else the page does not answer   → the model answers it, in the
  *                                              owner's voice, when it is sure
- *   collaboration, prices, courses, a        → no reply; the owner is told
- *     favour, anything it is not sure of
+ *   asks about the owner's paid service      → his script, one step at a time
+ *                                              (course.ts), when he has filed
+ *                                              one; he is told of every step
+ *   collaboration, prices, a favour,         → no reply; the owner is told
+ *     anything it is not sure of
  *
  * Each kind is recognised by a phrase list first and, in the modes that use
  * one, by the model. What a fixed line says is the owner's decision, written
@@ -133,6 +150,11 @@ import { originalLine, writeLine, type LineKind } from "@/lib/triage/wording";
  *   - Only people this account sent a campaign DM to recently are eligible.
  *     Everyone else — friends, brands, strangers — is not touched and not
  *     logged, so private conversations never end up in this app's tables.
+ *     One exception (the owner's rule, 2026-12-07): someone who asks about
+ *     his paid service is answered from his script, when one is on file. A
+ *     message of theirs that turns out to be about something else is
+ *     forgotten again: its row is deleted. Whatever else such a person
+ *     writes is never answered by itself; he gets a draft.
  *   - Each message is claimed with a log row before anything is sent, so it
  *     can be handled at most once even if the job runs twice.
  *   - If the owner replied by hand in the last 24h, or the sender asked for the
@@ -234,7 +256,27 @@ const REASON = {
   noDocs: "對方人在香港、連結打不開，可是這一頁還沒有 Google 文件版",
   elsewhere: "對方說人在澳門或中國大陸、連結打不開：那邊的事只有你本人回",
   docsSent: "對方人在香港、連結打不開，已經把 Google 文件版傳給他了",
+  courseIntro: "對方來問課程／AI 陪跑：已照你的話術介紹服務，並問他做什麼行業",
+  courseSuggest: "對方說了行業：已照話術說可以幫到他的地方，並問方不方便線上談",
+  courseForm: "對方說可以線上談：已把表單連結傳給他，請他填完到 email 按確認",
+  courseSeeYou: "對方說表單填好了：已回「到時候見」",
+  courseDecline: "談課程的事，對方說先不用：已回一句收尾",
+  courseAnswer: "談課程的事，對方問費用或上課方式：已照話術回答（沒有報價）",
+  courseOwner: "對方在問課程的事，話術裡沒有這一題，請你回",
+  courseOther: "這個人是來問課程的（沒領過教學），他說的其他事 AI 不自動回",
+  courseUnread: "這個人正在談課程的事，可是 AI 這次沒讀到他的意思，請你回",
+  courseCap: "今天照話術回這個人的次數到上限了，請你接手",
 } as const;
+
+// Which step of the owner's script went out (course.ts), as he is told it.
+const COURSE_REASON: Record<CourseStepKind, string> = {
+  intro: REASON.courseIntro,
+  suggest: REASON.courseSuggest,
+  form: REASON.courseForm,
+  seeYou: REASON.courseSeeYou,
+  decline: REASON.courseDecline,
+  answer: REASON.courseAnswer,
+};
 
 // How a picture or file is shown in the log and in the notice to the owner.
 const ATTACHMENT_LABEL = {
@@ -355,6 +397,17 @@ interface Prepared {
   senderName: string | null;
   /** The question the latest campaign asks after delivering its link. */
   asked: string | null;
+  /**
+   * Never sent a campaign. Here only because of the owner's paid service:
+   * they asked about it, or are in a talk about it (course.ts).
+   */
+  stranger: boolean;
+}
+
+/** A message as it arrives, as far as deciding whether to take it needs. */
+interface Arriving {
+  text: string;
+  attachment: boolean;
 }
 
 /** One claimed message (or several answered as one), ready to be handled. */
@@ -421,7 +474,9 @@ export async function resumeTriage(logId: string): Promise<TriageOutcome | null>
 
 async function prepare(
   instagramAccountId: string,
-  senderId: string
+  senderId: string,
+  /** The message being claimed; "claimed" when it was claimed before. */
+  arriving: Arriving | "claimed"
 ): Promise<Prepared | null> {
   // Read fresh, not through the mode cache: this is the one place where acting
   // on a stale "on" would actually send something.
@@ -465,7 +520,29 @@ async function prepare(
       },
     },
   });
-  if (priorLogs.length === 0) return null;
+  if (priorLogs.length === 0) {
+    // The one exception: someone who writes about the owner's paid service,
+    // when he has filed a script for it (course.ts), and only where a reply
+    // could go out. Without a script this is where everyone else stops, as
+    // they always did.
+    if (mode !== "full" || !isAiConfigured()) return null;
+    if (!(await loadCourseScript(account.id))) return null;
+    if (arriving !== "claimed" && !(await opensCourseTalk(account, senderId, arriving))) {
+      return null;
+    }
+    return {
+      account: {
+        id: account.id,
+        instagramId: account.instagramId,
+        accessToken: account.accessToken,
+      },
+      mode,
+      priorLogs: [],
+      senderName: null,
+      asked: null,
+      stranger: true,
+    };
+  }
 
   // The question the latest campaign asks after delivering its link ("does
   // that make sense?"). A one-word DM is very often the answer to it.
@@ -483,13 +560,51 @@ async function prepare(
       latest.followUpEnabled && latest.followUpMessage?.trim()
         ? latest.followUpMessage.trim()
         : null,
+    stranger: false,
   };
+}
+
+/**
+ * Whether a message from someone who was never sent a campaign is taken: they
+ * are in a talk about the service, the message may open one, or a message of
+ * theirs that may is still waiting its turn (people say one thing in several
+ * messages). A picture or a file opens nothing, and nothing is opened with
+ * someone the owner is answering by hand. When it cannot be told, the message
+ * is not taken.
+ */
+async function opensCourseTalk(
+  account: { id: string; instagramId: string },
+  senderId: string,
+  arriving: Arriving
+): Promise<boolean> {
+  try {
+    if (await getCourse(account.instagramId, senderId)) return true;
+    if (arriving.attachment) return false;
+    if (asksAboutCourse(arriving.text, { stranger: true })) {
+      return !(await isQuietFor(account.instagramId, senderId));
+    }
+    const waiting = await prisma.triageLog.count({
+      where: {
+        instagramAccountId: account.id,
+        senderId,
+        action: "PENDING",
+        createdAt: { gte: new Date(Date.now() - BATCH_WINDOW_SECONDS * 1000) },
+      },
+    });
+    return waiting > 0;
+  } catch (error) {
+    console.error("[Triage] Could not tell whether a message is about the service:", error);
+    return false;
+  }
 }
 
 async function claimMessage(input: TriageInput): Promise<Claimed | null> {
   if (input.isStoryReply) return null;
 
-  const prepared = await prepare(input.instagramAccountId, input.senderId);
+  const prepared = await prepare(input.instagramAccountId, input.senderId, {
+    text: input.messageText,
+    attachment: Boolean(input.attachmentKind),
+  });
   if (!prepared) return null;
 
   // A picture or file has no words; show what it was instead.
@@ -577,7 +692,7 @@ async function resume(logId: string): Promise<TriageOutcome | null> {
   ];
   const stillWaiting = (ids: string[]) => ({ id: { in: ids }, action: "PENDING" });
 
-  const prepared = await prepare(row.instagramAccount.instagramId, row.senderId);
+  const prepared = await prepare(row.instagramAccount.instagramId, row.senderId, "claimed");
   if (!prepared) {
     // Switched off while the message waited: say so, send nothing.
     await prisma.triageLog.updateMany({
@@ -592,10 +707,16 @@ async function resume(logId: string): Promise<TriageOutcome | null> {
   // answer nor makes the whole batch look like nobody wrote it.
   const noise = all.filter((w) => looksLikeAutoReply(w.messageText));
   if (noise.length > 0) {
-    await prisma.triageLog.updateMany({
-      where: stillWaiting(noise.map((w) => w.id)),
-      data: { category: "auto_reply", action: "IGNORED", reason: REASON.autoReply },
-    });
+    if (prepared.stranger) {
+      // From someone who was never sent a campaign, nothing is kept that is
+      // not about the service.
+      await prisma.triageLog.deleteMany({ where: stillWaiting(noise.map((w) => w.id)) });
+    } else {
+      await prisma.triageLog.updateMany({
+        where: stillWaiting(noise.map((w) => w.id)),
+        data: { category: "auto_reply", action: "IGNORED", reason: REASON.autoReply },
+      });
+    }
   }
   const typed = all.filter((w) => !noise.includes(w));
   const last = typed[typed.length - 1];
@@ -658,7 +779,11 @@ export async function answerHeldBack(logIds: string[]): Promise<TriageOutcome | 
     // One person's conversation, whatever was asked for.
     const turn = rows.filter((row) => row.senderId === last.senderId);
 
-    const prepared = await prepare(last.instagramAccount.instagramId, last.senderId);
+    const prepared = await prepare(
+      last.instagramAccount.instagramId,
+      last.senderId,
+      "claimed"
+    );
     if (!prepared) {
       // Switched off, or the person is no longer one triage looks after.
       await prisma.triageLog.updateMany({
@@ -700,9 +825,34 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
   const { prepared, senderId, logId, claimedAt, messageText, shownText, batchIds } = claimed;
   const { attachmentKinds, imageUrls, canYield } = claimed;
   const hasAttachment = attachmentKinds.length > 0;
-  const { account, mode, priorLogs, senderName, asked } = prepared;
+  const { account, mode, priorLogs, asked, stranger } = prepared;
+  let { senderName } = prepared;
   /** The rows that make up the message being handled: never "earlier turns". */
   const ownRows = [logId, ...batchIds];
+
+  // The owner's script for his paid service, and the step this person is at
+  // in it (course.ts). Only where a reply could go out, and only when he has
+  // filed a script: without one, nothing below does anything new.
+  let script: CourseScript | null = null;
+  let courseStage: CourseStage | null = null;
+  if (mode === "full" && isAiConfigured()) {
+    script = (await loadCourseScript(account.id)) ?? null;
+    if (script) {
+      try {
+        courseStage = (await getCourse(account.instagramId, senderId)) ?? null;
+      } catch (error) {
+        console.error("[Triage] Could not read where a talk about the service stands:", error);
+      }
+    }
+  }
+  /** In a talk about the service: what is said is plain, no "～" and no emoji. */
+  const inCourse = courseStage !== null;
+  /**
+   * Never sent a campaign and in no talk about the service: here only because
+   * this message may open one. If it does not, it is none of this app's
+   * business, and it is forgotten (see `forget`).
+   */
+  const outsider = stranger && !inCourse;
 
   const record = async (
     category: string,
@@ -728,6 +878,16 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
       },
     });
     return { category, action, replyText: extra.replyText ?? null };
+  };
+
+  // Take back the claim on a message that is none of this app's business:
+  // someone who was never sent a campaign, writing about something other than
+  // the service. The rows are deleted, so that a private conversation leaves
+  // nothing in the log (the rule at the top of this file). Only rows still
+  // waiting: one a newer turn has taken is that turn's.
+  const forget = async (): Promise<TriageOutcome> => {
+    await prisma.triageLog.deleteMany({ where: { id: { in: ownRows }, action: "PENDING" } });
+    return { category: "other", action: "IGNORED", replyText: null };
   };
 
   // People say one thing in several messages. The wait before a turn catches
@@ -771,7 +931,8 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
   // out to keep whatever draft is already waiting under the notice. `handled`
   // is what was answered or done already, and `seen` what a picture showed:
   // with those the notice tells him, and asks nothing of him.
-  const tellOwner = (
+  let nameAsked = false;
+  const tellOwner = async (
     reason: string,
     options: {
       ring?: boolean;
@@ -779,8 +940,18 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
       handled?: Handled;
       seen?: string | null;
     } = {}
-  ) =>
-    notifyOwner(
+  ) => {
+    // Someone who was never sent a campaign has no name on file. Instagram is
+    // asked, once, when the owner is first told about them.
+    if (stranger && !senderName && !nameAsked && account.accessToken) {
+      nameAsked = true;
+      try {
+        senderName = await getUserName(decryptToken(account.accessToken), senderId);
+      } catch (error) {
+        console.error("[Triage] Could not look up a name:", error);
+      }
+    }
+    return notifyOwner(
       {
         instagramAccountId: account.instagramId,
         senderId,
@@ -795,6 +966,7 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
       },
       { ring: options.ring ?? false }
     );
+  };
 
   const notify = (reason: string) => tellOwner(reason);
 
@@ -888,8 +1060,12 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
   // often arrives seconds after the owner's own reply, in a conversation that
   // would otherwise be flagged to them.
   if (!hasAttachment && looksLikeAutoReply(messageText)) {
+    if (outsider) return forget();
     return record("auto_reply", "IGNORED", { reason: REASON.autoReply });
   }
+  // A picture or a file opens no talk about the service, and with the script
+  // gone there is none to open.
+  if (outsider && (hasAttachment || !script)) return forget();
 
   // Words that came with a picture are about the picture: no phrase rule
   // settles them.
@@ -906,6 +1082,9 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
     wasAskedRegion(account.instagramId, senderId),
     isPaused(account.instagramId, senderId),
   ]);
+
+  // The owner is already talking with them: nothing to open, nothing to keep.
+  if (outsider && (ownerActive || handedOff || paused)) return forget();
 
   // The conversation is the owner's — they replied by hand, or the sender
   // asked for them. Nothing automatic is sent. A message that is more than a
@@ -940,12 +1119,16 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
   const atDailyCap = async () =>
     (await prisma.triageLog.count({ where: sentToSender })) >= getDailyReplyCap();
 
+  // `exact` is for a line of the owner's script (course.ts): his words as
+  // he approved them, sent whatever the day's count, which is for replies a
+  // model chose to write. The script has a count of its own (sendCourse).
   const deliver = async (
     category: string,
     replyText: string,
-    extra: { pageKey?: string | null; reason?: string | null } = {}
+    options: { pageKey?: string | null; reason?: string | null; exact?: boolean } = {}
   ): Promise<TriageOutcome> => {
-    if (await atDailyCap()) {
+    const { exact = false, ...extra } = options;
+    if (!exact && (await atDailyCap())) {
       if (!COURTESY.has(category)) await notify(REASON.cap);
       return record(category, "SKIPPED_CAP", {
         ...extra,
@@ -959,15 +1142,20 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
     // The owner's rules (12-01) for how a reply sounds: "好的", a space for
     // a pause, and not a "～" or a "哦" on every one. Which this reply may
     // keep goes by its number (see inHisVoice). When the count cannot be
-    // read, the reply goes out as it was written.
+    // read, the reply goes out as it was written. In a talk about his
+    // service it keeps neither, and no emoji (his rule, 12-07).
     let text = replyText;
-    try {
-      const sent = await takeReplyNumber(account.instagramId);
-      if (typeof sent === "number" && Number.isFinite(sent)) {
-        text = inHisVoice(replyText, voiceTurn(sent, VOICE_CYCLE));
+    if (inCourse) {
+      if (!exact) text = plainVoice(replyText);
+    } else if (!exact) {
+      try {
+        const sent = await takeReplyNumber(account.instagramId);
+        if (typeof sent === "number" && Number.isFinite(sent)) {
+          text = inHisVoice(replyText, voiceTurn(sent, VOICE_CYCLE));
+        }
+      } catch (error) {
+        console.error("[Triage] Could not count the reply:", error);
       }
-    } catch (error) {
-      console.error("[Triage] Could not count the reply:", error);
     }
     try {
       if (!account.accessToken) throw new Error(REASON.noToken);
@@ -1456,13 +1644,26 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
   // message is: a collaboration, a price, a favour, anything it is not sure
   // of stay his and get no reply. A reply that may not go out by itself is
   // shown to him as a draft, the way every reply once was.
+  //
+  // `hold` keeps whatever is written from going out by itself: it is the
+  // owner's to send. So is everything written for someone who was never sent
+  // a campaign: they are here for his service, and what else they ask is
+  // between him and them.
   const respond = async (
     category: string,
     reason: string,
-    images: FetchedImage[] = []
+    images: FetchedImage[] = [],
+    options: { hold?: boolean } = {}
   ): Promise<TriageOutcome> => {
     // Only where a reply could go out. Everywhere else the owner is told.
     if (mode !== "full" || !isAiConfigured()) return escalate(category, reason);
+    const held = options.hold === true || stranger;
+    // A draft is read by the owner before it goes out, so nothing is taken
+    // from it but what his rules take from every reply; in a talk about his
+    // service, or in answer to a question about it, that is the "～" and the
+    // emoji too.
+    const drafted = (text: string) =>
+      inCourse || category === "course" ? plainVoice(text) : inHisVoice(text, KEEPS_ALL);
 
     let written: Awaited<ReturnType<typeof writeReply>> = null;
     try {
@@ -1490,29 +1691,26 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
 
     const seen = written.seen || null;
     const why = written.why || reason;
-    if (written.resend) return cannotGetLink(why, seen, written.wontOpen);
-    if (written.owner) {
+    if (written.resend) {
+      // Held: the link they cannot get is not one a campaign sent, so there
+      // is none to send again.
+      return held ? escalate(category, why, { seen }) : cannotGetLink(why, seen, written.wontOpen);
+    }
+    if (written.owner || held) {
       // His to answer. The draft the model wrote for him goes under the
       // notice, to send or to change (his rule, 12-02): nothing goes out
       // unless he says so.
       return escalate(category, why, {
         seen,
         ...(written.reply
-          ? {
-              draft: {
-                text: inHisVoice(written.reply, KEEPS_ALL),
-                offeredKey: written.offeredKey,
-              },
-            }
+          ? { draft: { text: drafted(written.reply), offeredKey: written.offeredKey } }
           : {}),
       });
     }
     if (written.hold) {
       return escalate(category, `${why}｜${written.hold}`, {
         seen,
-        // He reads it before it goes out, so nothing is taken from it; only
-        // "好的哦" and the commas are his rules for every reply.
-        draft: { text: inHisVoice(written.reply, KEEPS_ALL), offeredKey: written.offeredKey },
+        draft: { text: drafted(written.reply), offeredKey: written.offeredKey },
       });
     }
 
@@ -1539,6 +1737,89 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
     }
     return outcome;
   };
+
+  // One line of the owner's script for his paid service goes out, and he is
+  // told (his rule, 12-07: every turn of such a talk reaches his phone, and
+  // the pause button under the notice takes the conversation from the
+  // script). The phone rings for the first one: someone new is asking.
+  const sendCourse = async (
+    step: { text: string; stage: CourseStage; kind: CourseStepKind },
+    why: string
+  ): Promise<TriageOutcome> => {
+    if ((await saidToday(["course"])) >= COURSE_DAILY_REPLIES) {
+      return escalate("course", REASON.courseCap);
+    }
+    const reason = why ? `${COURSE_REASON[step.kind]}｜${why}` : COURSE_REASON[step.kind];
+    const outcome = await deliver("course", step.text, { reason, exact: true });
+    if (outcome.action === "REPLIED") {
+      try {
+        await markCourse(account.instagramId, senderId, step.stage);
+        // The script's question is the open one now: a "yes" answers it, and
+        // is not read as wanting the owner, as "in Hong Kong", or as taking
+        // a tutorial that was offered.
+        await clearAskedHuman(account.instagramId, senderId);
+        await clearAskedRegion(account.instagramId, senderId);
+        await clearOffered(account.instagramId, senderId);
+      } catch (error) {
+        console.error("[Triage] Could not keep where a talk about the service stands:", error);
+      }
+      await tellOwner(reason, {
+        ring: step.kind === "intro",
+        handled: { kind: "auto", text: step.text },
+      });
+    } else if (outcome.action === "FAILED") {
+      // Nobody approved this line, so nobody would know it never arrived.
+      await tellOwner(REASON.replyNotSent);
+    }
+    return outcome;
+  };
+
+  // The message, read as a step in a talk about the service. An outcome when
+  // the script had a line for it or it went to the owner; "not_course" when
+  // the message is about something else; "unread" when no model could say.
+  // A plain yes or no to "shall we talk online?" needs no model.
+  const courseTurn = async (): Promise<TriageOutcome | "not_course" | "unread"> => {
+    if (!script || courseStage === "done") return "not_course";
+    let read: CourseRead | null =
+      courseStage !== "invited"
+        ? null
+        : answersYes(messageText)
+          ? PLAIN_READ.yes
+          : answersNo(messageText)
+            ? PLAIN_READ.no
+            : null;
+    if (!read) {
+      read = await readCourseTurn({
+        stage: courseStage,
+        message: messageText,
+        history: await loadHistory(),
+        script,
+      });
+      if (await overtaken()) return GAVE_WAY;
+      if (!read) return "unread";
+    }
+    const plan = planCourseReply(courseStage, read, script);
+    if (!plan) return "not_course";
+    if ("owner" in plan) {
+      // About the service, and the script has no line for it: his to answer.
+      // What the model would say goes under the notice as a draft.
+      return respond(
+        "course",
+        read.why ? `${REASON.courseOwner}｜${read.why}` : REASON.courseOwner,
+        [],
+        { hold: true }
+      );
+    }
+    return sendCourse(plan.reply, read.why);
+  };
+
+  // Never sent a campaign, and in no talk about the service: the message is
+  // read once, to see whether it opens one. If it does not, or cannot be
+  // read, it is none of this app's business.
+  if (outsider) {
+    const turn = await courseTurn();
+    return turn === "not_course" || turn === "unread" ? forget() : turn;
+  }
 
   // Pictures, videos, voice notes, files. A picture the model can look at —
   // it is usually the screenshot of whatever went wrong — and the message is
@@ -1687,6 +1968,27 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
     return disclose(REASON.askedIfAi);
   }
   if (asksForHuman(messageText)) return handOff(REASON.wantsHuman);
+
+  // In a talk about the owner's paid service, or a message that may open one
+  // (course.ts). A step that could not be read in the middle of such a talk
+  // is his; anything that is not about the service goes on as usual.
+  if (script && (inCourse || asksAboutCourse(messageText))) {
+    const turn = await courseTurn();
+    if (turn === "unread") {
+      if (inCourse && courseStage !== "done") return escalate("course", REASON.courseUnread);
+    } else if (turn !== "not_course") {
+      return turn;
+    }
+  }
+  // Someone who was never sent a campaign, here because of that talk. What
+  // else they write is not answered by itself: a thank-you gets the usual
+  // line, anything more a draft for the owner.
+  if (stranger) {
+    if (canned === "no_problem" || canned === "thanks" || canned === "ack") {
+      return courtesy(canned);
+    }
+    return respond("course", REASON.courseOther, [], { hold: true });
+  }
 
   // Said outright, in a few words: in Hong Kong, and the link will not open.
   // No model is needed to send the copy that does.

@@ -28,7 +28,9 @@ const {
       findFirst: vi.fn(),
     },
     dmLog: { findMany: vi.fn(), count: vi.fn() },
-    triagePage: { findMany: vi.fn(), findFirst: vi.fn() },
+    // findUnique is the lookup of the owner's course script (course.ts): it
+    // finds none here, so every test runs as it did before there was one.
+    triagePage: { findMany: vi.fn(), findFirst: vi.fn(), findUnique: vi.fn() },
     automation: { findFirst: vi.fn() },
   },
   mockSendDirectMessage: vi.fn(),

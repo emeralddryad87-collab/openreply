@@ -79,6 +79,26 @@ export const OFFER_SECONDS = 12 * 60 * 60;
 export const ASKED_REGION_SECONDS = 12 * 60 * 60;
 
 /**
+ * How long a conversation about the owner's paid service remembers which step
+ * it is at. Long enough for "I will fill the form in tomorrow", and for the
+ * days until the call the form books.
+ */
+export const COURSE_SECONDS = 7 * 24 * 60 * 60;
+
+/**
+ * How many lines of that script one person is sent in a day. The script has
+ * four steps; someone who has had this many lines is going round in circles,
+ * and the owner takes over.
+ */
+export const COURSE_DAILY_REPLIES = 8;
+
+/**
+ * The page-table key that script is filed under (scripts/triage-sync-course.ts).
+ * It is not a page: it has no address, and is not counted as one.
+ */
+export const COURSE_SCRIPT_KEY = "course::script";
+
+/**
  * The page offered to someone whose Claude quota keeps running out, by its key
  * in the page table. It is sent through the campaign that links to it.
  */

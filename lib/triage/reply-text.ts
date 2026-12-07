@@ -140,6 +140,29 @@ export function inHisVoice(text: string, keeps: VoiceTurn): string {
   );
 }
 
+// Emoji, with what can trail one (a variation selector, a skin tone, a joined
+// second emoji). The check mark is the one the owner allows himself in a list.
+const EMOJI =
+  /(?!✅)\p{Extended_Pictographic}[️\u{1F3FB}-\u{1F3FF}]?(?:‍\p{Extended_Pictographic}️?)*/gu;
+
+/** The text without emoji; a check mark stays. */
+export function withoutEmoji(text: string): string {
+  return text
+    .replace(EMOJI, "")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/[ \t]+$/gm, "")
+    .replace(/^[ \t]+/gm, "");
+}
+
+/**
+ * How the owner wants to sound when the talk is about his paid service
+ * (2026-12-07): no "～", no "哦", no emoji but a check mark. Plainer than his
+ * replies to fans, because the person on the other side is a customer.
+ */
+export function plainVoice(text: string): string {
+  return withoutEmoji(inHisVoice(text, { tildes: false, oh: false }));
+}
+
 /** Whether the text holds characters only simplified Chinese uses. */
 export function hasSimplified(text: string): boolean {
   return SIMPLIFIED_ONLY.test(text);

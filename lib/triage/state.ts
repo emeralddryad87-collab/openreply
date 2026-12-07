@@ -5,6 +5,7 @@ import {
   ATTACHMENT_MAX_IMAGES,
   ATTACHMENT_URL_SECONDS,
   BOT_ACTIVITY_SECONDS,
+  COURSE_SECONDS,
   EDIT_PROMPT_SECONDS,
   HANDOFF_QUIET_SECONDS,
   NOTICE_THREAD_SECONDS,
@@ -180,6 +181,34 @@ export async function getOffered(accountId: string, userId: string): Promise<str
 
 export async function clearOffered(accountId: string, userId: string): Promise<void> {
   await getRedisConnection().del(offerKey(accountId, userId));
+}
+
+const courseKey = (accountId: string, userId: string) =>
+  `triage:course:${accountId}:${userId}`;
+
+/**
+ * Where a conversation about the owner's paid service stands (course.ts):
+ *   intro    what the service is was said, and their line of business asked
+ *   invited  what could help them was said, and a call online proposed
+ *   form     the booking form was sent
+ *   done     they booked, or said no
+ */
+export const COURSE_STAGES = ["intro", "invited", "form", "done"] as const;
+export type CourseStage = (typeof COURSE_STAGES)[number];
+
+/** The step just taken with this person. Kept for a week from each step. */
+export async function markCourse(
+  accountId: string,
+  userId: string,
+  stage: CourseStage
+): Promise<void> {
+  await getRedisConnection().set(courseKey(accountId, userId), stage, "EX", COURSE_SECONDS);
+}
+
+/** The step the conversation with this person is at, or null when there is none. */
+export async function getCourse(accountId: string, userId: string): Promise<CourseStage | null> {
+  const stage = await getRedisConnection().get(courseKey(accountId, userId));
+  return COURSE_STAGES.includes(stage as CourseStage) ? (stage as CourseStage) : null;
 }
 
 const resendKey = (accountId: string, userId: string, automationId: string) =>
