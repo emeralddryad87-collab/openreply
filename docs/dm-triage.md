@@ -8,7 +8,7 @@ Handles the inbound DMs that no campaign keyword claimed.
 | "thanks" (謝謝, thanks, …) | a thanks line. The owner's own: 不用客氣~ 有問題都可以問我 — or just 不用客氣~ when a line that already invited questions went out in the last ten minutes |
 | a campaign keyword, or a plain request for it (PDF, 外掛, 請問外掛呢？) | no link: the person is asked to leave that comment under the reel, with the reel's address — 麻煩你到這支影片下面留言「PDF」 就會自動收到連結了 — and the comment then gets the campaign's own reply, follow check included (his rule, 12-04: 叫他去留言去拿). Handled before triage, in `lib/triage/keyword-dm.ts`, for anyone, and logged as a triage turn of kind `keyword`. Once a day per person and campaign; a second ask the same day is handled like any other message. "外掛打不開" is not a request and goes on to triage, and neither is "我留言了 PDF": they did comment, and the link never came. A campaign whose own "also reply to DMs" toggle is on still answers its keywords itself. |
 | "I never got the link", "there is no button", "I cannot see it on my computer" (沒收到, 沒有按鈕, 找不到連結, 電腦看不到連結, …), or "I followed you" typed instead of tapping the button (已追蹤, 您好! 我已追蹤, …) | the link of their latest running campaign is sent again, as plain text. Someone already talked with — the owner, or the bot about anything but getting the link, replied to them before — or already sent a link by button, re-send or offer, simply gets it (his rule, 12-04). Anyone else: a confirmed follower gets the link; anyone else is asked, in text, to follow and to type 已追蹤, which then gets it. Someone who has said they are in Hong Kong gets the Google Docs copy instead (next row). Once a day per person and campaign; a second time goes to the owner. The owner is told of every re-send (his rule, 11-26). |
-| "my link will not open" (連結打不開, 開不到, 點不進去, can't open it), a screenshot of a page that will not open, or "I am in Hong Kong" about their link | asked first whether they are in Hong Kong, unless they have said where they are, now or in an earlier conversation (a Docs copy sent to them before counts as Hong Kong; his rule, 12-04). The owner's own: 請問你人在香港嗎？ There (or said so already): the Google Docs copy of their page, behind 這是 Google 文件版 香港也打得開～ Not there: the link again, as in the row above. Macau, mainland China, or a page with no Docs copy yet: the owner is notified. See "A link that will not open" (his rule, 11-30). |
+| "my link will not open" (連結打不開, 開不到, 點不進去, can't open it), a screenshot of a page that will not open, or "I am in Hong Kong" about their link | the Google Docs copy of their page at once, behind 這是 Google 文件版 香港也打得開～, when the page has one: nobody is asked where they are first (his rule, 12-13). A page with no copy yet: asked first whether they are in Hong Kong, unless they have said where they are, now or in an earlier conversation (a Docs copy sent to them before counts as Hong Kong; his rule, 12-04). The owner's own: 請問你人在香港嗎？ There: the owner is notified. Not there: the link again, as in the row above. Macau or mainland China: the owner is notified, copy or none. See "A link that will not open" (his rule, 11-30). |
 | a bare acknowledgement (可以, 好的, ok, 👍) | the same sign-off line: it is nearly always the answer to "does that make sense?" |
 | "not hard", "will try later" (不會, 還好, 等下才試試, 還沒試) | the same sign-off line |
 | "I do not get it", "it is hard" (不知道如何使用, 看不懂, 覺得難), with no word about which part | asked which step, and for a screenshot. The owner's own: 請問你是哪一步卡住了呢？可以截圖給我看嘛？ Still stuck after that: the owner is notified. |
@@ -362,8 +362,14 @@ again, as text. The owner's rule (11-30):
    message is about the link. Someone who has said they are in Hong Kong is
    on this path whatever they wrote, "it never came" and 已追蹤 included
    (his rule, 12-04).
-2. The person is asked 請問你人在香港嗎？ Nothing else is sent yet. The
-   question stays open for twelve hours and is asked once a day.
+2. The page they were sent most recently has a Google Docs copy: they are
+   sent it at once (step 4's message and rules), with no question first,
+   whatever they have said about where they are, Macau and mainland China
+   aside (his rule, 12-13: being asked first kept people waiting). The
+   owner hears that it was sent. The rest of this list is for a page with
+   no copy yet, or someone the link has not surely reached.
+   Otherwise the person is asked 請問你人在香港嗎？ Nothing else is sent yet.
+   The question stays open for twelve hours and is asked once a day.
 3. Not in Hong Kong: the link is sent again, as before.
 4. In Hong Kong, or they had said so already — this message, or any of
    their last twenty turns; the newest word on where they are counts, and a

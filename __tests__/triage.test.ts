@@ -3582,7 +3582,13 @@ describe("runTriage — a link that will not open (2026-11-30)", () => {
     mockAnswerFromPages.mockResolvedValue({ category: "other", answer: null, reason: "x" });
   });
 
-  describe("said for the first time", () => {
+  // Since 2026-12-13 the question is asked only about a page with no Google
+  // Docs copy; a page with one gets the copy at once (see below).
+  describe("said for the first time, about a page with no Google Docs copy", () => {
+    beforeEach(() => {
+      mockPrisma.triagePage.findFirst.mockResolvedValue(null);
+    });
+
     it("asks whether they are in Hong Kong, and sends no link yet", async () => {
       cannotOpen();
       const outcome = await send("連結打不開");
@@ -3690,6 +3696,7 @@ describe("runTriage — a link that will not open (2026-11-30)", () => {
     });
 
     it("is not asked when they said they are somewhere else: the link is sent again", async () => {
+      mockPrisma.triagePage.findFirst.mockResolvedValue(null);
       mockPrisma.triageLog.findMany.mockResolvedValue([
         { messageText: "我不在香港", action: "REPLIED", replyText: "〔重傳連結〕" },
       ]);
@@ -3698,6 +3705,17 @@ describe("runTriage — a link that will not open (2026-11-30)", () => {
 
       expect(sent()).toEqual([]);
       expect(mockQueueAdd).toHaveBeenCalledWith(...RESEND_JOB);
+    });
+
+    it("gets the copy all the same when they said they are somewhere else and the page has one (12-13)", async () => {
+      mockPrisma.triageLog.findMany.mockResolvedValue([
+        { messageText: "我不在香港", action: "REPLIED", replyText: "〔重傳連結〕" },
+      ]);
+      cannotOpen();
+      await send("還是打不開");
+
+      expect(sent()).toEqual([DOCS_MESSAGE]);
+      expect(mockQueueAdd).not.toHaveBeenCalled();
     });
 
     it("is the owner's when they are in Macau or mainland China", async () => {
@@ -3764,6 +3782,7 @@ describe("runTriage — a link that will not open (2026-11-30)", () => {
     });
 
     it("is the owner's when they say it will not open again instead of answering", async () => {
+      mockPrisma.triagePage.findFirst.mockResolvedValue(null);
       cannotOpen();
       const outcome = await send("還是打不開");
 
@@ -4656,23 +4675,34 @@ describe("runTriage — Hong Kong, as the owner put it on 2026-12-04", () => {
     mockFetchImages.mockResolvedValue([IMAGE]);
   });
 
-  it("asks whether they are in Hong Kong when a picture shows the page will not open", async () => {
+  it("sends the copy at once when a picture shows the page will not open (12-13)", async () => {
+    mockWriteReply.mockResolvedValue(
+      wrote({ resend: true, wontOpen: true, seen: "Claude 的頁面顯示這個地區不能用", why: "頁面打不開" })
+    );
+    const outcome = await runTriage(picture);
+
+    expect(outcome).toEqual({ category: "missing_link", action: "REPLIED", replyText: DOCS_MESSAGE });
+    expect(sent()).toEqual([DOCS_MESSAGE]);
+    expect(mockQueueAdd).not.toHaveBeenCalled();
+    expect(mockState.markAskedRegion).not.toHaveBeenCalled();
+  });
+
+  it("asks whether they are in Hong Kong when the picture's page has no copy", async () => {
+    mockPrisma.triagePage.findFirst.mockResolvedValue(null);
     mockWriteReply.mockResolvedValue(
       wrote({ resend: true, wontOpen: true, seen: "Claude 的頁面顯示這個地區不能用", why: "頁面打不開" })
     );
     const outcome = await runTriage(picture);
 
     expect(outcome).toEqual({ category: "ask_region", action: "REPLIED", replyText: ASK });
-    expect(sent()).toEqual([ASK]);
-    expect(mockQueueAdd).not.toHaveBeenCalled();
     expect(mockState.markAskedRegion).toHaveBeenCalledWith("ig_1", "user_1");
   });
 
-  it("asks the same when the words say it, however they put it", async () => {
+  it("sends the copy the same when the words say it, however they put it", async () => {
     mockWriteReply.mockResolvedValue(wrote({ resend: true, wontOpen: true, why: "點進去什麼都沒有" }));
     const outcome = await send("點進去什麼都沒有欸");
 
-    expect(outcome).toEqual({ category: "ask_region", action: "REPLIED", replyText: ASK });
+    expect(outcome).toEqual({ category: "missing_link", action: "REPLIED", replyText: DOCS_MESSAGE });
   });
 
   it("sends the link again, with no question, when the picture shows it never came", async () => {
@@ -4709,6 +4739,8 @@ describe("runTriage — Hong Kong, as the owner put it on 2026-12-04", () => {
   });
 
   it("goes by the newest thing they said about where they are", async () => {
+    // A page with no copy: Hong Kong would be the owner's, elsewhere a resend.
+    mockPrisma.triagePage.findFirst.mockResolvedValue(null);
     // A fresh list for every query, newest first, as the database gives it.
     mockPrisma.triageLog.findMany.mockImplementation(async () => [
       { messageText: "我現在不在香港了", action: "REPLIED", replyText: "好的" },
@@ -4765,5 +4797,125 @@ describe("runTriage — Hong Kong, as the owner put it on 2026-12-04", () => {
         strictFollow: true,
       });
     });
+  });
+});
+
+// The owner's rule of 2026-12-13: "the link will not open" gets the Google
+// Docs copy of their page at once, with no question about where they are,
+// when the page has one. Being asked first kept people waiting.
+describe("runTriage — a link that will not open gets the Google Docs copy at once (2026-12-13)", () => {
+  const DOCS = "https://docs.google.com/document/d/1AbC_dEf-123/edit";
+  const DOCS_MESSAGE = `這是 Google 文件版 香港也打得開～\n${DOCS}`;
+  const REVEAL_LOG = { ...PRIOR_LOG, commentId: "reveal:user_1" };
+  const OPENING_LOG = { ...PRIOR_LOG, commentId: "comment_9" };
+  const cannotOpen = () =>
+    mockAnswerFromPages.mockResolvedValue({ category: "missing_link", answer: null, reason: "對方說連結打不開" });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setMode("full");
+    alreadySent();
+    mockPrisma.triageLog.create.mockResolvedValue({ id: "log_1", createdAt: CLAIMED_AT });
+    mockPrisma.triageLog.update.mockResolvedValue({});
+    mockPrisma.triageLog.findMany.mockResolvedValue([]);
+    mockPrisma.dmLog.findMany.mockResolvedValue([REVEAL_LOG, OPENING_LOG]);
+    mockPrisma.triagePage.findMany.mockResolvedValue([
+      { key: "K13", title: "Google 免費 AI 工具", content: "…", url: "https://example.com/page", keywords: [] },
+    ]);
+    mockPrisma.triagePage.findFirst.mockImplementation(
+      async ({ where }: { where: { key?: string } }) =>
+        where.key === "K13::docs" ? { url: DOCS } : null
+    );
+    mockPrisma.automation.findFirst.mockResolvedValue(null);
+    mockQueueAdd.mockResolvedValue({});
+    mockDropPendingDrafts.mockResolvedValue(0);
+    mockState.ownerRepliedRecently.mockResolvedValue(false);
+    mockState.handedOffRecently.mockResolvedValue(false);
+    mockState.wasAskedHuman.mockResolvedValue(false);
+    mockState.wasAskedRegion.mockResolvedValue(false);
+    mockState.clearAskedHuman.mockResolvedValue(undefined);
+    mockState.getOffered.mockResolvedValue(null);
+    mockState.markBotActivity.mockResolvedValue(undefined);
+    mockState.claimResend.mockResolvedValue(true);
+    mockNotifyOwner.mockResolvedValue(true);
+    mockIsAiConfigured.mockReturnValue(true);
+    mockSendDirectMessage.mockResolvedValue({ recipient_id: "user_1", message_id: "m" });
+    mockAnswerFromPages.mockResolvedValue({ category: "other", answer: null, reason: "x" });
+  });
+
+  it("sends the copy, and asks nothing about where they are", async () => {
+    cannotOpen();
+    const outcome = await send("連結打不開");
+
+    expect(outcome).toEqual({ category: "missing_link", action: "REPLIED", replyText: DOCS_MESSAGE });
+    expect(sent()).toEqual([DOCS_MESSAGE]);
+    expect(logged()).toMatchObject({
+      pageKey: "K13",
+      reason: "對方說連結打不開，那一頁有 Google 文件版：直接傳文件版，不先問是不是在香港",
+    });
+    expect(mockState.markAskedRegion).not.toHaveBeenCalled();
+    expect(mockQueueAdd).not.toHaveBeenCalled();
+  });
+
+  it("tells the owner it was sent with no question first", async () => {
+    cannotOpen();
+    await send("連結打不開");
+
+    expect(mockNotifyOwner).toHaveBeenCalledTimes(1);
+    expect(mockNotifyOwner.mock.calls[0][0]).toMatchObject({
+      reason: "對方說連結打不開，已經直接把 Google 文件版傳給他了（沒先問是不是在香港）",
+      handled: { kind: "did", text: "已把那一頁的 Google 文件版連結傳給他" },
+    });
+  });
+
+  it.each(["開不到鏈接", "链接点不进去", "頁面無法開啟", "the link won't open", "can't open it"])(
+    "does so for %s",
+    async (message) => {
+      cannotOpen();
+      await send(message);
+      expect(sent()).toEqual([DOCS_MESSAGE]);
+    }
+  );
+
+  it("does so when it is the reply writer that sees the link goes to Claude with nothing on it", async () => {
+    mockWriteReply.mockResolvedValue(wrote({ resend: true, wontOpen: true, why: "點了只跑到 Claude" }));
+    await send("It goes to Claude, no info");
+
+    expect(sent()).toEqual([DOCS_MESSAGE]);
+  });
+
+  it("still sends the link again as text when it never came", async () => {
+    const outcome = await send("沒收到連結");
+
+    expect(outcome).toMatchObject({ category: "missing_link", action: "REPLIED" });
+    expect(sent()).toEqual([]);
+    expect(mockQueueAdd.mock.calls[0][1]).toMatchObject({ payload: "followcheck:auto_1" });
+  });
+
+  it("still leaves Macau and mainland China to the owner", async () => {
+    cannotOpen();
+    const outcome = await send("我人在澳門，連結打不開");
+
+    expect(outcome).toMatchObject({ category: "missing_link", action: "ESCALATED" });
+    expect(sent()).toEqual([]);
+  });
+
+  // The copy is no way around the follow check.
+  it("sends no copy to someone the link never surely reached, who does not follow", async () => {
+    mockPrisma.dmLog.findMany.mockResolvedValue([OPENING_LOG]);
+    mockGetUserFollowStatus.mockResolvedValue(false);
+    cannotOpen();
+    await send("連結打不開");
+
+    expect(sent()).not.toContain(DOCS_MESSAGE);
+  });
+
+  it("is only logged, not sent, in a dry run", async () => {
+    setMode("dry_run");
+    cannotOpen();
+    const outcome = await send("連結打不開");
+
+    expect(outcome).toMatchObject({ action: "DRY_RUN", replyText: DOCS_MESSAGE });
+    expect(sent()).toEqual([]);
   });
 });

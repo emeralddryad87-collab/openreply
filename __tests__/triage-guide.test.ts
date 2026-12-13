@@ -152,7 +152,8 @@ describe("what the model is given of it", () => {
   it("says in his words what he decided on 2026-11-30", () => {
     const situations = sectionOf(REPLY_GUIDE, GUIDE_SECTIONS.situations);
     expect(situations).toContain("對方說連結打不開、開不到、點不進去");
-    expect(situations).toContain("也先不重傳");
+    expect(situations).toContain("也不重傳一樣的連結");
+    expect(situations).toContain("系統直接傳文件版連結，不先問他在哪裡");
     expect(situations).toContain(`「${CANNED_REPLIES.ask_region}」`);
     expect(situations).toContain(`「${CANNED_REPLIES.docs_link}」`);
     expect(situations).toContain("他說人在澳門、中國大陸 → 交給我");
@@ -160,6 +161,7 @@ describe("what the model is given of it", () => {
     expect(ownerOnly).toContain("不要教對方翻牆或換地區");
     expect(ownerOnly).toContain("人在香港、只是說連結打不開的不算這一條");
     expect(REPLY_GUIDE_SOURCE).toContain("2026-11-30 我的決定");
+    expect(REPLY_GUIDE_SOURCE).toContain("2026-12-13 我的決定");
   });
 });
 
