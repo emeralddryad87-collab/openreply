@@ -44,6 +44,8 @@ import {
   findDocsLink,
   namesTheLink,
   saysInHongKong,
+  saysCantSee,
+  saysRegionBlocked,
   saysInMacauOrMainland,
   saysNotInHongKong,
   saysWontOpen,
@@ -258,6 +260,10 @@ const REASON = {
   docsSent: "對方人在香港、連結打不開，已經把 Google 文件版傳給他了",
   docsDirect: "對方說連結打不開，那一頁有 Google 文件版：直接傳文件版，不先問是不是在香港",
   docsSentDirect: "對方說連結打不開，已經直接把 Google 文件版傳給他了（沒先問是不是在香港）",
+  regionBlocked: "對方說香港開不到 Claude，或傳來 unavailable／unsupported country：那一頁有 Google 文件版，直接傳文件版",
+  regionBlockedSent: "對方說香港開不到 Claude（或 unavailable／unsupported country），已經直接把 Google 文件版傳給他了",
+  cantSee: "對方說連結看不到，那一頁有 Google 文件版：直接傳文件版，不重傳一樣的連結",
+  cantSeeSent: "對方說連結看不到，已經直接把 Google 文件版傳給他了",
   courseIntro: "對方來問課程／AI 陪跑：已照你的話術介紹服務，並問他做什麼行業",
   courseSuggest: "對方說了行業：已照話術說可以幫到他的地方，並問方不方便線上談",
   courseForm: "對方說可以線上談：已把表單連結傳給他，請他填完到 email 按確認",
@@ -1613,7 +1619,24 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
   ): Promise<TriageOutcome> =>
     wontOpen || saysWontOpen(messageText) || (await regionSaid()) === "hk"
       ? linkWontOpen(reason, seen)
-      : resendLink(category, reason, seen);
+      : canSeeNothing(category, reason, seen);
+
+  // "I cannot see the link" (看不到, 睇唔到). The owner's rule (2026-12-15):
+  // where their page has a Google Docs copy, the copy goes, as for a link
+  // that will not open: the same link again was what people in Hong Kong
+  // kept getting, and it did not open. Where there is no copy it may just
+  // mean it never came, and the link is sent again as before.
+  const canSeeNothing = async (
+    category: "missing_link" | "followed",
+    reason: string,
+    seen: string | null
+  ): Promise<TriageOutcome> => {
+    if (saysCantSee(messageText) && (await regionSaid()) !== "elsewhere") {
+      const { copy } = await findCopy();
+      if (copy) return deliverCopy(copy, REASON.cantSee, REASON.cantSeeSent, seen);
+    }
+    return resendLink(category, reason, seen);
+  };
 
   // The running campaign that delivers a tutorial page, if there is one.
   const findCampaignForPage = async (key: string): Promise<string | null> => {
@@ -2027,6 +2050,16 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
     saysInHongKong(messageText)
   ) {
     return sendDocs(REASON.inHongKong);
+  }
+  // Claude will not open where they are, said in a few words: "在香港開不到
+  // Claude", "香港不支援", or Claude's own screen typed back ("Unavailable",
+  // "unsupported country"). The owner's rule (2026-12-15): that is the link
+  // not opening, and where their page has a Google Docs copy it goes at once,
+  // with no question first and nothing left for him to answer. Macau and
+  // mainland China stay his; without a copy, the usual way below.
+  if (isShort(messageText) && saysRegionBlocked(messageText) && (await regionSaid()) !== "elsewhere") {
+    const { copy } = await findCopy();
+    if (copy) return deliverCopy(copy, REASON.regionBlocked, REASON.regionBlockedSent, null);
   }
   // "It never came": sent again, unless they are in Hong Kong, where the link
   // would not open anyway (cannotGetLink).

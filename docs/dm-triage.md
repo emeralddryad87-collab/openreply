@@ -368,6 +368,15 @@ again, as text. The owner's rule (11-30):
    aside (his rule, 12-13: being asked first kept people waiting). The
    owner hears that it was sent. The rest of this list is for a page with
    no copy yet, or someone the link has not surely reached.
+   His rule of 12-15 widens what counts, for a page that has a copy: Claude
+   not opening in Hong Kong said in a few words (在香港開不到 Claude,
+   香港不支援), Claude's own screen typed back (Unavailable, App
+   unavailable, unsupported country), and "I cannot see the link" (看不到,
+   睇唔到) all get the copy at once, with no model, no question back, and
+   nothing left for the owner (`saysRegionBlocked`, `saysCantSee`). "The link
+   doesn't work" and 用不了 count as "it will not open". A question whether
+   Claude works in Hong Kong is still his; so are Macau and mainland China.
+   "I cannot see it" about a page with no copy is sent the link again.
    Otherwise the person is asked 請問你人在香港嗎？ Nothing else is sent yet.
    The question stays open for twelve hours and is asked once a day.
 3. Not in Hong Kong: the link is sent again, as before.

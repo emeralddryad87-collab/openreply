@@ -4919,3 +4919,123 @@ describe("runTriage — a link that will not open gets the Google Docs copy at o
     expect(sent()).toEqual([]);
   });
 });
+
+describe("runTriage — Claude will not open in Hong Kong, or the link cannot be seen, gets the Google Docs copy first (2026-12-15)", () => {
+  const DOCS = "https://docs.google.com/document/d/1AbC_dEf-123/edit";
+  const DOCS_MESSAGE = `這是 Google 文件版 香港也打得開～\n${DOCS}`;
+  const REVEAL_LOG = { ...PRIOR_LOG, commentId: "reveal:user_1" };
+  const OPENING_LOG = { ...PRIOR_LOG, commentId: "comment_9" };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setMode("full");
+    alreadySent();
+    mockPrisma.triageLog.create.mockResolvedValue({ id: "log_1", createdAt: CLAIMED_AT });
+    mockPrisma.triageLog.update.mockResolvedValue({});
+    mockPrisma.triageLog.findMany.mockResolvedValue([]);
+    mockPrisma.dmLog.findMany.mockResolvedValue([REVEAL_LOG, OPENING_LOG]);
+    mockPrisma.triagePage.findMany.mockResolvedValue([
+      { key: "K13", title: "Google 免費 AI 工具", content: "…", url: "https://example.com/page", keywords: [] },
+    ]);
+    mockPrisma.triagePage.findFirst.mockImplementation(
+      async ({ where }: { where: { key?: string } }) =>
+        where.key === "K13::docs" ? { url: DOCS } : null
+    );
+    mockPrisma.automation.findFirst.mockResolvedValue(null);
+    mockQueueAdd.mockResolvedValue({});
+    mockDropPendingDrafts.mockResolvedValue(0);
+    mockState.ownerRepliedRecently.mockResolvedValue(false);
+    mockState.handedOffRecently.mockResolvedValue(false);
+    mockState.wasAskedHuman.mockResolvedValue(false);
+    mockState.wasAskedRegion.mockResolvedValue(false);
+    mockState.clearAskedHuman.mockResolvedValue(undefined);
+    mockState.getOffered.mockResolvedValue(null);
+    mockState.markBotActivity.mockResolvedValue(undefined);
+    mockState.claimResend.mockResolvedValue(true);
+    mockNotifyOwner.mockResolvedValue(true);
+    mockIsAiConfigured.mockReturnValue(true);
+    mockSendDirectMessage.mockResolvedValue({ recipient_id: "user_1", message_id: "m" });
+    // What the model did with these on 12-14 and 12-15: asked back, or left
+    // them to the owner. None of that may decide the outcome now.
+    mockAnswerFromPages.mockResolvedValue({ category: "other", answer: null, reason: "x" });
+    mockWriteReply.mockResolvedValue(wrote({ owner: true, why: "問香港能不能用 Claude" }));
+  });
+
+  it.each([
+    "在香港開不到 Claude",
+    "香港不支援",
+    "Unavailable",
+    "App unavailable",
+    "unsupported country",
+    "Claude 香港睇唔到",
+    "香港好像看不了 Claude",
+    "not able to be opened in HK",
+  ])("sends the copy at once for %s", async (message) => {
+    const outcome = await send(message);
+
+    expect(outcome).toEqual({ category: "missing_link", action: "REPLIED", replyText: DOCS_MESSAGE });
+    expect(sent()).toEqual([DOCS_MESSAGE]);
+    expect(mockWriteReply).not.toHaveBeenCalled();
+    expect(mockState.markAskedRegion).not.toHaveBeenCalled();
+  });
+
+  it("tells the owner the copy went", async () => {
+    await send("在香港開不到 Claude");
+
+    expect(mockNotifyOwner).toHaveBeenCalledTimes(1);
+    expect(mockNotifyOwner.mock.calls[0][0]).toMatchObject({
+      reason: "對方說香港開不到 Claude（或 unavailable／unsupported country），已經直接把 Google 文件版傳給他了",
+      handled: { kind: "did", text: "已把那一頁的 Google 文件版連結傳給他" },
+    });
+  });
+
+  it.each(["連結看不到", "睇唔到"])(
+    "sends the copy, not the same link again, when the reply writer reads %s as a link to send again",
+    async (message) => {
+      mockWriteReply.mockResolvedValue(wrote({ resend: true, wontOpen: false, why: "連結看不到" }));
+      const outcome = await send(message);
+
+      expect(outcome).toMatchObject({ category: "missing_link", action: "REPLIED", replyText: DOCS_MESSAGE });
+      expect(sent()).toEqual([DOCS_MESSAGE]);
+      expect(mockQueueAdd).not.toHaveBeenCalled();
+    }
+  );
+
+  it("sends the copy for a link that 'doesnt work'", async () => {
+    mockWriteReply.mockResolvedValue(wrote({ resend: true, wontOpen: false, why: "連結不能用" }));
+    await send("the link doesnt work");
+
+    expect(sent()).toEqual([DOCS_MESSAGE]);
+  });
+
+  it("still sends the link again when a page with no copy cannot be seen", async () => {
+    mockPrisma.triagePage.findFirst.mockResolvedValue(null);
+    mockWriteReply.mockResolvedValue(wrote({ resend: true, wontOpen: false, why: "連結看不到" }));
+    await send("連結看不到");
+
+    expect(sent()).not.toContain(DOCS_MESSAGE);
+    expect(mockQueueAdd).toHaveBeenCalled();
+  });
+
+  it("leaves a question whether Claude works in Hong Kong to the owner", async () => {
+    const outcome = await send("香港可以用 Claude 嗎？");
+
+    expect(outcome).toMatchObject({ action: "ESCALATED" });
+    expect(sent()).toEqual([]);
+  });
+
+  it("still leaves Macau to the owner", async () => {
+    const outcome = await send("澳門 unavailable");
+
+    expect(outcome).toMatchObject({ action: "ESCALATED" });
+    expect(sent()).toEqual([]);
+  });
+
+  it("sends no copy to someone the link never surely reached, who does not follow", async () => {
+    mockPrisma.dmLog.findMany.mockResolvedValue([OPENING_LOG]);
+    mockGetUserFollowStatus.mockResolvedValue(false);
+    await send("Unavailable");
+
+    expect(sent()).not.toContain(DOCS_MESSAGE);
+  });
+});

@@ -61,6 +61,11 @@ const WONT_OPEN = new RegExp(
     "can(?:'|’)?t\\s+(?:open|load|access)",
     "cannot\\s+(?:open|load|access)",
     "(?:won(?:'|’)?t|doesn(?:'|’)?t|does\\s+not|not)\\s+(?:open|load)(?:ing)?",
+    // "The link doesn't work" (12-14: sent the same link again, which did not
+    // open either) and "用不了": said of the link, that is it not opening.
+    "(?:doesn(?:'|’)?t|does\\s+not|isn(?:'|’)?t|not)\\s+work(?:ing)?",
+    "(?:用|使用)(?:不|唔)(?:了|到)",
+    "不能用|不能使用|無法使用|无法使用|沒辦法用|没办法用",
     "unable\\s+to\\s+(?:open|load|access)",
     "not\\s+available",
     "unavailable",
@@ -87,6 +92,53 @@ const NAMES_ELSEWHERE = /澳門|澳门|macau|macao|大陸|大陆|內地|内地|�
 /** The person names Macau or mainland China as where they are. */
 export function saysInMacauOrMainland(text: string): boolean {
   return NAMES_ELSEWHERE.test(text ?? "");
+}
+
+// "I cannot see it" (看不到, 睇唔到): the owner's rule (2026-12-15) is that
+// this goes the same way as "it will not open" wherever the page has a
+// Google Docs copy. Said of a link, it may also mean it never came, so where
+// there is no copy the link is sent again as before.
+const CANT_SEE = /(?:看|睇)(?:不|唔)(?:到|了|見|见|倒)|can(?:'|’)?t\s+(?:see|view|read)|cannot\s+(?:see|view|read)|not\s+able\s+to\s+(?:be\s+)?(?:see|seen|view|viewed|read|open|opened)/iu;
+
+// Claude's own screens for a place it does not serve, as people type them
+// back: "Unavailable", "App unavailable", "unsupported country", "not
+// available in your region".
+const REGION_SCREEN = new RegExp(
+  [
+    "unavailable",
+    "not\\s+available",
+    "unsupported\\s+(?:country|region|location)",
+    "(?:country|region|location)\\s+(?:is\\s+)?not\\s+supported",
+    "not\\s+supported\\s+in\\s+your\\s+(?:country|region)",
+    "(?:地區|地区|國家|国家)(?:暫|暂)?(?:不支援|不支持|未開放|未开放|不能用)",
+    "(?:不支援|不支持)(?:的|此|這個|这个|你的|您的)?(?:地區|地区|國家|国家)",
+  ].join("|"),
+  "iu"
+);
+
+// Said of Hong Kong: "暫不支援", "not supported", "用不了".
+const NOT_SUPPORTED = /(?:暫|暂)?(?:不支援|不支持|未開放|未开放)|unsupported|not\s+supported/iu;
+
+/** "I cannot see it" / "看不到" / "睇唔到". */
+export function saysCantSee(text: string): boolean {
+  return CANT_SEE.test(text ?? "");
+}
+
+/**
+ * Claude will not open where they are: a typed-back "unavailable" /
+ * "unsupported country" screen, or Hong Kong named with Claude or the link
+ * not opening, not to be seen, or not supported there ("在香港開不到 Claude",
+ * "香港不支援"). The owner's rule (2026-12-15): this is the link not
+ * opening, and the Google Docs copy goes at once. A question whether Claude
+ * can be used in Hong Kong is not this: it says nothing will not open.
+ */
+export function saysRegionBlocked(text: string): boolean {
+  const said = text ?? "";
+  if (REGION_SCREEN.test(said)) return true;
+  return (
+    saysInHongKong(said) &&
+    (WONT_OPEN.test(said) || CANT_SEE.test(said) || NOT_SUPPORTED.test(said))
+  );
 }
 
 /** "It will not open" / "打不開" / "開唔到". */
