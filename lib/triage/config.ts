@@ -56,6 +56,9 @@ export const CANNED_REPLIES = {
   // Said to someone in Hong Kong, in front of the address of the Google Docs
   // copy of their page.
   docs_link: "這是 Google 文件版 香港也打得開～",
+  // Said once to someone who has the Docs copy and says it will not open
+  // either: Instagram's own browser often cannot show a Google file.
+  docs_tip: "IG 裡面的瀏覽器有時候會打不開 你按右上角的「⋯」改用 Safari 或 Chrome 打開 或按下載存到手機就看得到了",
 } as const;
 
 // When someone asks whether an AI is replying: always say yes, and ask whether

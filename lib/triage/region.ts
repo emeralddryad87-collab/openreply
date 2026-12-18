@@ -119,6 +119,66 @@ const REGION_SCREEN = new RegExp(
 // Said of Hong Kong: "暫不支援", "not supported", "用不了".
 const NOT_SUPPORTED = /(?:暫|暂)?(?:不支援|不支持|未開放|未开放)|unsupported|not\s+supported/iu;
 
+// "It will not open", "I cannot see it", Claude's own region screen, or the
+// link going to Claude, said in the plainest words: none of these can be
+// about anything but the link.
+const OPENS_NOT = new RegExp(
+  [
+    "打(?:不|唔)(?:開|开)",
+    "(?:開|开)(?:不|唔)(?:到|了|起|開|开)",
+    "(?:點|点)(?:不|唔)(?:開|开|進|进|入)",
+    "(?:進|进|入)(?:不|唔)(?:去|到|了|入|來|来)",
+    "(?:一片)?空白|白畫面|白画面|白屏",
+    "(?:連|连)(?:不|唔)(?:上|到|去|了)",
+    "(?:載|载|加載|加载)\\s*(?:不|唔)(?:到|了|出|入|起)",
+    "(?:無法|无法|沒辦法|没办法|不能|未能)(?:開啟|开启|打開|打开|開|开|顯示|显示|載入|加载|訪問|访问|連線|进入|進入)",
+    "什麼都沒有|什么都没有|沒有內容|没有内容|空的",
+    "can(?:'|’)?t\\s+(?:open|load|access)",
+    "cannot\\s+(?:open|load|access)",
+    "(?:won(?:'|’)?t|doesn(?:'|’)?t|does\\s+not|not)\\s+(?:open|load)(?:ing)?",
+    "unable\\s+to\\s+(?:open|load|access)",
+    "access\\s+denied",
+  ].join("|"),
+  "iu"
+);
+
+// The link went to Claude, not to the page they expected ("點開去了 Claude 的
+// 網站", "點進去是 Claude code", "it goes to Claude").
+const GOES_TO_CLAUDE =
+  /(?:打開|打开|點開|点开|點進去|点进去|進去|进去|連到|连到|跑到|跳到|去到|開出來|开出来)\s*(?:後|后|之後|之后)?\s*(?:是|係|都是|只有|只係|就是|去了|到了|到)?\s*(?:claude|calude)|(?:goes|go|leads?|redirects?|redirected|opens?)\s+(?:me\s+)?(?:to\s+)?claude/iu;
+
+// Claude, Hong Kong, Macau, the region, or the link, named with it not
+// working: "Claude 沒辦法用", "地區不能用", "HK 用不到", "入不到 Claude".
+const NAMES_WHAT_FAILS =
+  /claude|calude|香港|hong\s*kong|hongkong|港人|\bhk\b|澳門|澳门|macau|macao|地區|地区|國家|国家|區域|区域|region|country|location|連結|链接|鏈接|網址|网址|頁面|页面|網頁|网页|link|page|url/iu;
+const NOT_WORKING =
+  /(?:不|唔|無法|无法|沒辦法|没办法|不能|不可以|未能|冇得)\s*(?:用|使用|開|开|打開|打开|入|進|进|登入|登录|睇|看|上)|(?:用|開|开|入|睇|看|上|登入|登录)\s*(?:不|唔)\s*(?:了|到|倒|開|开|入|起)|(?:不|唔)(?:支援|支持|行|得)|未開放|未开放|unavailable|not\s+available|unsupported|not\s+supported|blocked|can(?:'|’)?t|cannot|unable|(?:doesn(?:'|’)?t|does\s+not|isn(?:'|’)?t|not)\s+work/iu;
+
+// Something in the tutorial, not the link: a plug-in, a file, a program, a
+// payment. That is a question to answer, not a link to send.
+const NAMES_OTHER_THING =
+  /外掛|外挂|插件|plug-?in|擴充|扩展|extension|檔案|档案|程式|程序|軟體|软件|安裝|安装|install|下載|下载|download|指令|終端|终端|terminal|\bapi\b|金鑰|密钥|付款|訂閱|订阅|信用卡|vpn|翻牆|翻墙/iu;
+
+/**
+ * The person says the link they were sent will not open, in any words: the
+ * owner's rule (2026-12-18) is that this, and only this, decides it. "It will
+ * not open", "I cannot see it", Claude's region screen typed back, the link
+ * going to Claude, or Claude / Hong Kong / Macau / the region / the link
+ * named with it not working. Not when it is something in the tutorial that
+ * will not work (a plug-in, a file, a program): that is a question.
+ */
+export function saysLinkTrouble(text: string): boolean {
+  const said = text ?? "";
+  if (NAMES_OTHER_THING.test(said)) return false;
+  return (
+    OPENS_NOT.test(said) ||
+    CANT_SEE.test(said) ||
+    REGION_SCREEN.test(said) ||
+    GOES_TO_CLAUDE.test(said) ||
+    (NAMES_WHAT_FAILS.test(said) && NOT_WORKING.test(said))
+  );
+}
+
 /** "I cannot see it" / "看不到" / "睇唔到". */
 export function saysCantSee(text: string): boolean {
   return CANT_SEE.test(text ?? "");

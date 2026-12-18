@@ -8,7 +8,7 @@ Handles the inbound DMs that no campaign keyword claimed.
 | "thanks" (謝謝, thanks, …) | a thanks line. The owner's own: 不用客氣~ 有問題都可以問我 — or just 不用客氣~ when a line that already invited questions went out in the last ten minutes |
 | a campaign keyword, or a plain request for it (PDF, 外掛, 請問外掛呢？) | no link: the person is asked to leave that comment under the reel, with the reel's address — 麻煩你到這支影片下面留言「PDF」 就會自動收到連結了 — and the comment then gets the campaign's own reply, follow check included (his rule, 12-04: 叫他去留言去拿). Handled before triage, in `lib/triage/keyword-dm.ts`, for anyone, and logged as a triage turn of kind `keyword`. Once a day per person and campaign; a second ask the same day is handled like any other message. "外掛打不開" is not a request and goes on to triage, and neither is "我留言了 PDF": they did comment, and the link never came. A campaign whose own "also reply to DMs" toggle is on still answers its keywords itself. |
 | "I never got the link", "there is no button", "I cannot see it on my computer" (沒收到, 沒有按鈕, 找不到連結, 電腦看不到連結, …), or "I followed you" typed instead of tapping the button (已追蹤, 您好! 我已追蹤, …) | the link of their latest running campaign is sent again, as plain text. Someone already talked with — the owner, or the bot about anything but getting the link, replied to them before — or already sent a link by button, re-send or offer, simply gets it (his rule, 12-04). Anyone else: a confirmed follower gets the link; anyone else is asked, in text, to follow and to type 已追蹤, which then gets it. Someone who has said they are in Hong Kong gets the Google Docs copy instead (next row). Once a day per person and campaign; a second time goes to the owner. The owner is told of every re-send (his rule, 11-26). |
-| "my link will not open" (連結打不開, 開不到, 點不進去, can't open it), a screenshot of a page that will not open, or "I am in Hong Kong" about their link | the Google Docs copy of their page at once, behind 這是 Google 文件版 香港也打得開～, when the page has one: nobody is asked where they are first (his rule, 12-13). A page with no copy yet: asked first whether they are in Hong Kong, unless they have said where they are, now or in an earlier conversation (a Docs copy sent to them before counts as Hong Kong; his rule, 12-04). The owner's own: 請問你人在香港嗎？ There: the owner is notified. Not there: the link again, as in the row above. Macau or mainland China: the owner is notified, copy or none. See "A link that will not open" (his rule, 11-30). |
+| "my link will not open", however it is said (連結打不開, 開唔到, 看不到, 無法使用 Claude, 地區不能用, 香港／澳門用不到 Claude, Unavailable, unsupported country), or a screenshot of a page that will not open | the Google Docs copy of the newest link sent to them, at once, behind 這是 Google 文件版 香港也打得開～, when that page has one: nobody is asked where they are, Hong Kong and Macau alike (his rule, 12-18). Copy already sent: how to open it in Safari or Chrome, then the owner. No copy: the link again. See "A link that will not open". |
 | a bare acknowledgement (可以, 好的, ok, 👍) | the same sign-off line: it is nearly always the answer to "does that make sense?" |
 | "not hard", "will try later" (不會, 還好, 等下才試試, 還沒試) | the same sign-off line |
 | "I do not get it", "it is hard" (不知道如何使用, 看不懂, 覺得難), with no word about which part | asked which step, and for a screenshot. The owner's own: 請問你是哪一步卡住了呢？可以截圖給我看嘛？ Still stuck after that: the owner is notified. |
@@ -352,45 +352,41 @@ leaves the question open and the message is handled like any other.
 
 ### A link that will not open
 
-The pages are published on claude.ai, which does not open in Hong Kong.
-Someone there who wrote "the link will not open" used to get the same link
-again, as text. The owner's rule (11-30):
+The pages are published on claude.ai, which does not open in Hong Kong or
+Macau. Someone there who wrote "the link will not open" used to get the same
+link again, as text. The owner's rules (11-30, 12-13, 12-15, and 12-18):
 
-1. "It will not open" is told apart from "it never came" by its wording
-   (`saysWontOpen` in `lib/triage/region.ts`) or, for a picture, by the reply
-   writer (`wontOpen`), once the sorting step or the reply writer has said the
-   message is about the link. Someone who has said they are in Hong Kong is
-   on this path whatever they wrote, "it never came" and 已追蹤 included
-   (his rule, 12-04).
-2. The page they were sent most recently has a Google Docs copy: they are
-   sent it at once (step 4's message and rules), with no question first,
-   whatever they have said about where they are, Macau and mainland China
-   aside (his rule, 12-13: being asked first kept people waiting). The
-   owner hears that it was sent. The rest of this list is for a page with
-   no copy yet, or someone the link has not surely reached.
-   His rule of 12-15 widens what counts, for a page that has a copy: Claude
-   not opening in Hong Kong said in a few words (在香港開不到 Claude,
-   香港不支援), Claude's own screen typed back (Unavailable, App
-   unavailable, unsupported country), and "I cannot see the link" (看不到,
-   睇唔到) all get the copy at once, with no model, no question back, and
-   nothing left for the owner (`saysRegionBlocked`, `saysCantSee`). "The link
-   doesn't work" and 用不了 count as "it will not open". A question whether
-   Claude works in Hong Kong is still his; so are Macau and mainland China.
-   "I cannot see it" about a page with no copy is sent the link again.
-   Otherwise the person is asked 請問你人在香港嗎？ Nothing else is sent yet.
-   The question stays open for twelve hours and is asked once a day.
-3. Not in Hong Kong: the link is sent again, as before.
-4. In Hong Kong, or they had said so already — this message, or any of
-   their last twenty turns; the newest word on where they are counts, and a
-   Docs copy sent to them before counts as Hong Kong: they are sent
-   這是 Google 文件版 香港也打得開～ and the address of the Google Docs copy of
-   the page they were sent most recently. It is no way around the follow
-   check: it goes for a link that surely reached them (a `reveal:` row), or,
-   for a link sent the moment they commented, to someone Instagram says
-   follows or who was already talked with; anyone else gets the campaign's
-   own message.
-5. Macau or mainland China, a page with no Docs copy yet, or "it still will
-   not open" in place of an answer: the owner is notified.
+1. The link in question is the newest one sent to them in the chat: the
+   newest campaign message that went to them (`priorLogs`), as long as it
+   surely reached them. The bot does not guess from what they wrote which
+   tutorial they mean.
+2. "It will not open", however it is said, is caught before any model is
+   asked (`saysLinkTrouble` in `lib/triage/region.ts`): 打不開, 開唔到, 入不到,
+   看不到, 睇唔到, 無法使用 Claude, 地區不能用, 香港／澳門用不到 Claude,
+   Unavailable, unsupported country, "it only opens Claude's site", any
+   length. Words about something other than the link (an extension, a file, an
+   install, payment, a VPN) do not count, and neither does a question whether
+   Claude works in Hong Kong. A picture that shows a page that will not open
+   is read by the reply writer (`wontOpen`), which is told which link was sent
+   to them last (`describeLink`), and that saying Claude will not work where
+   they are means the link will not open (his rule, 12-18).
+3. The page has a Google Docs copy that has not gone to them: they are sent
+   這是 Google 文件版 香港也打得開～ and its address at once, Hong Kong and
+   Macau alike, with no question first and nothing left for the owner. The
+   owner hears that it was sent.
+4. The copy went already and they say it still will not open (not a
+   question): they are told, once a day, to open it in Safari or Chrome or
+   download it (`docs_tip`). After that: the owner is notified. A question
+   asked after the copy went is answered like any other message.
+5. A page with no copy yet: the link is sent again, as before; if they have
+   said they are in Hong Kong or Macau, or the screen says the region is not
+   supported, the owner is notified instead. Nobody is asked where they are
+   any more (請問你人在香港嗎？ is no longer sent; an answer to it asked
+   before 12-18 is still read).
+6. It is no way around the follow check: the copy goes for a link that surely
+   reached them (a `reveal:` row), or, for a link sent the moment they
+   commented, to someone Instagram says follows or who was already talked
+   with; anyone else gets the campaign's own message.
 
 The bot cannot look into the owner's Google Drive. The addresses of the Docs
 copies are filed in the page table, each as a row of its own under the page's

@@ -121,7 +121,13 @@ describe("what the model is given of it", () => {
   // copy when the model's line will not do. They must be the same sentence.
   it("quotes, word for word, every sentence the code falls back on", () => {
     const situations = sectionOf(REPLY_GUIDE, GUIDE_SECTIONS.situations);
-    const sentences = [...Object.values(CANNED_REPLIES), AI_DISCLOSURE_REPLY, HANDOFF_REPLY];
+    // "Are you in Hong Kong?" is no longer asked (his rule, 12-18); the line
+    // stays only to read the answer to a question asked before that.
+    const sentences = [
+      ...Object.values(CANNED_REPLIES).filter((line) => line !== CANNED_REPLIES.ask_region),
+      AI_DISCLOSURE_REPLY,
+      HANDOFF_REPLY,
+    ];
     expect(sentences.length).toBeGreaterThanOrEqual(9);
     for (const sentence of sentences) expect(situations).toContain(`「${sentence}」`);
   });
@@ -151,15 +157,16 @@ describe("what the model is given of it", () => {
   // person is: in Hong Kong they get the Google Docs copy of their page.
   it("says in his words what he decided on 2026-11-30", () => {
     const situations = sectionOf(REPLY_GUIDE, GUIDE_SECTIONS.situations);
-    expect(situations).toContain("對方說連結打不開、開不到、點不進去");
+    // As he put it again on 2026-12-18: the copy, at once, wherever they are.
+    expect(situations).toContain("對方說連結打不開，不管怎麼說");
     expect(situations).toContain("也不重傳一樣的連結");
-    expect(situations).toContain("系統直接傳文件版連結，不先問他在哪裡");
-    expect(situations).toContain(`「${CANNED_REPLIES.ask_region}」`);
+    expect(situations).toContain("不問他在哪裡，香港、澳門都一樣");
+    expect(situations).not.toContain(`「${CANNED_REPLIES.ask_region}」`);
     expect(situations).toContain(`「${CANNED_REPLIES.docs_link}」`);
-    expect(situations).toContain("他說人在澳門、中國大陸 → 交給我");
+    expect(situations).toContain("不是在問 Claude 能不能用");
     const ownerOnly = sectionOf(REPLY_GUIDE, GUIDE_SECTIONS.ownerOnly);
     expect(ownerOnly).toContain("不要教對方翻牆或換地區");
-    expect(ownerOnly).toContain("人在香港、只是說連結打不開的不算這一條");
+    expect(ownerOnly).toContain("那是連結打不開");
     expect(REPLY_GUIDE_SOURCE).toContain("2026-11-30 我的決定");
     expect(REPLY_GUIDE_SOURCE).toContain("2026-12-13 我的決定");
   });

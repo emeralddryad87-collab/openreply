@@ -42,10 +42,9 @@ import {
 import { notifyOwner, type Handled } from "@/lib/triage/notify";
 import {
   findDocsLink,
-  namesTheLink,
   saysInHongKong,
-  saysCantSee,
   saysRegionBlocked,
+  saysLinkTrouble,
   saysInMacauOrMainland,
   saysNotInHongKong,
   saysWontOpen,
@@ -65,7 +64,6 @@ import {
   isPaused,
   isQuietFor,
   markAskedHuman,
-  markAskedRegion,
   markBotActivity,
   markCourse,
   markHandoff,
@@ -262,8 +260,8 @@ const REASON = {
   docsSentDirect: "對方說連結打不開，已經直接把 Google 文件版傳給他了（沒先問是不是在香港）",
   regionBlocked: "對方說香港開不到 Claude，或傳來 unavailable／unsupported country：那一頁有 Google 文件版，直接傳文件版",
   regionBlockedSent: "對方說香港開不到 Claude（或 unavailable／unsupported country），已經直接把 Google 文件版傳給他了",
-  cantSee: "對方說連結看不到，那一頁有 Google 文件版：直接傳文件版，不重傳一樣的連結",
-  cantSeeSent: "對方說連結看不到，已經直接把 Google 文件版傳給他了",
+  docsTip: "對方說 Google 文件版也打不開：教他改用 Safari 或 Chrome 打開、或下載（不再重傳一樣的文件版）",
+  docsStillWontOpen: "文件版和改用瀏覽器打開的方法都傳過了，對方還是說打不開",
   courseIntro: "對方來問課程／AI 陪跑：已照你的話術介紹服務，並問他做什麼行業",
   courseSuggest: "對方說了行業：已照話術說可以幫到他的地方，並問方不方便線上談",
   courseForm: "對方說可以線上談：已把表單連結傳給他，請他填完到 email 按確認",
@@ -1521,7 +1519,7 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
   // already talked with. `pages` is empty for anyone else, and for a link
   // whose page is not in the library.
   const findCopy = async (): Promise<{
-    pages: { key: string }[];
+    pages: { key: string; title: string; url: string | null }[];
     copy: { pageKey: string; url: string } | null;
   }> => {
     // The campaign whose link went to them last: that is the link that will
@@ -1563,80 +1561,116 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
     return outcome;
   };
 
-  // Someone in Hong Kong whose link will not open: the Google Docs copy of
-  // their page. Anyone the link has not surely reached gets the campaign's
-  // own message again, which makes the follow check. A page with no Docs
-  // copy yet is the owner's to answer.
-  const sendDocs = async (reason: string, seen: string | null = null): Promise<TriageOutcome> => {
+  // The copy, with the notice that says why: in Hong Kong, or just "it will
+  // not open" (no one is asked where they are any more).
+  const giveCopy = async (
+    copy: { pageKey: string; url: string },
+    seen: string | null
+  ): Promise<TriageOutcome> =>
+    (await regionSaid()) === "hk"
+      ? deliverCopy(copy, REASON.inHongKong, REASON.docsSent, seen)
+      : deliverCopy(copy, REASON.docsDirect, REASON.docsSentDirect, seen);
+
+  // Whether the Docs copy of this page has gone to this person already, read
+  // from what went out to them (by the bot, or by the owner through it).
+  const copySent = async (copy: { url: string }): Promise<boolean> =>
+    (await prisma.triageLog.count({
+      where: {
+        instagramAccountId: account.id,
+        senderId,
+        action: { in: [...SAID] },
+        replyText: { contains: copy.url },
+      },
+    })) > 0;
+
+  // "My link will not open", however it is said. The owner's rule
+  // (2026-12-18): the Google Docs copy of the newest link sent to them goes
+  // at once, with no question where they are: Hong Kong, Macau, anywhere, the
+  // copy opens where the page on claude.ai does not. They have the copy and
+  // it still will not open: how to open it outside Instagram, once a day;
+  // after that, the owner. A page with no copy: the link again as plain text
+  // (once a day, then the owner), unless they are somewhere it cannot open
+  // at all, which is the owner's.
+  const linkWontOpen = async (
+    reason: string,
+    seen: string | null = null,
+    saidPlace = false
+  ): Promise<TriageOutcome> => {
     const { pages, copy } = await findCopy();
-    if (copy) return deliverCopy(copy, reason, REASON.docsSent, seen);
-    if (pages.length === 0) return resendLink("missing_link", reason, seen);
-    return escalate("missing_link", REASON.noDocs, { seen });
+    if (copy) {
+      if (!(await copySent(copy))) return giveCopy(copy, seen);
+      if ((await saidToday(["docs_tip"])) === 0) {
+        const outcome = await deliver("docs_tip", CANNED_REPLIES.docs_tip, {
+          pageKey: copy.pageKey,
+          reason: REASON.docsTip,
+        });
+        if (outcome.action === "REPLIED") {
+          await tellOwner(REASON.docsTip, {
+            seen,
+            handled: { kind: "auto", text: CANNED_REPLIES.docs_tip },
+          });
+        }
+        return outcome;
+      }
+      return escalate("missing_link", REASON.docsStillWontOpen, { seen });
+    }
+    const region = await regionSaid();
+    if (
+      pages.length > 0 &&
+      (saidPlace ||
+        region === "hk" ||
+        region === "elsewhere" ||
+        saysRegionBlocked(messageText) ||
+        saysRegionBlocked(seen ?? ""))
+    ) {
+      return escalate("missing_link", REASON.noDocs, { seen });
+    }
+    return resendLink("missing_link", reason, seen);
   };
 
-  // "My link will not open." The owner's rule (12-13): when their page has a
-  // Google Docs copy, the copy goes at once, with no question first: asking
-  // where they are only kept people waiting. Macau and mainland China stay
-  // his (12-04). A page with no copy yet keeps the rule of 11-30: ask whether
-  // they are in Hong Kong before anything is sent. Not asked of someone who
-  // has said where they are, now or before (12-04), and not asked twice in a day.
-  const linkWontOpen = async (reason: string, seen: string | null = null): Promise<TriageOutcome> => {
-    const region = await regionSaid();
-    if (region === "elsewhere") return escalate("missing_link", REASON.elsewhere, { seen });
-    if (region === "hk") return sendDocs(REASON.inHongKong, seen);
-    const { copy } = await findCopy();
-    if (copy) return deliverCopy(copy, REASON.docsDirect, REASON.docsSentDirect, seen);
-    if (region === "not_hk") return resendLink("missing_link", reason, seen);
-    // Asked, and this is not an answer: the owner looks.
-    if (askedRegion) return escalate("missing_link", REASON.regionAskedAlready, { seen });
-    if ((await saidToday(["ask_region"])) > 0) return resendLink("missing_link", reason, seen);
-    const outcome = await deliver("ask_region", CANNED_REPLIES.ask_region, {
-      reason: REASON.askedRegion,
-    });
-    if (outcome.action === "REPLIED") {
-      await markAskedRegion(account.instagramId, senderId);
-      // The newest question is the one a plain "yes" answers.
-      await clearAskedHuman(account.instagramId, senderId);
-      await tellOwner(REASON.askedRegion, {
-        seen,
-        handled: { kind: "auto", text: CANNED_REPLIES.ask_region },
-      });
+  // The newest link sent to them, told to the model that writes replies: the
+  // page, that it is on claude.ai, and whether its Docs copy has gone to them.
+  const describeLink = async (): Promise<string | null> => {
+    try {
+      const { pages, copy } = await findCopy();
+      const page = (copy && pages.find((p) => p.key === copy.pageKey)) || pages[0];
+      if (!page) return null;
+      const where = /claude\.ai/i.test(page.url ?? "")
+        ? "放在 claude.ai，香港、澳門打不開"
+        : "是教學頁面";
+      const docs = !copy
+        ? "這一頁沒有 Google 文件版"
+        : (await copySent(copy))
+          ? "這一頁的 Google 文件版已經傳給他了"
+          : "這一頁有 Google 文件版，還沒傳給他";
+      return `《${page.title}》：${where}。${docs}。`;
+    } catch {
+      return null;
     }
-    return outcome;
   };
+
+  // Kept for the answer to "are you in Hong Kong?" asked before 12-18: they
+  // have said where they are.
+  const sendDocs = (reason: string, seen: string | null = null): Promise<TriageOutcome> =>
+    linkWontOpen(reason, seen, true);
 
   // "I cannot get my link" is two things. It never came, or there is no
-  // button: sending it again as text settles that. It will not open: sending
-  // it again settles nothing for someone in Hong Kong, so where they are
-  // comes first. The owner's rule (12-04): "it will not open" in words, a
-  // picture of a page that will not open (`wontOpen`, the model's reading of
-  // it), and someone who has said they are in Hong Kong all go that way.
+  // button: sending it again as text settles that. It will not open, in any
+  // words (saysLinkTrouble), on a picture (`wontOpen`, the model's reading of
+  // it), or from someone who has said they are in Hong Kong: the Google Docs
+  // copy (linkWontOpen).
   const cannotGetLink = async (
     reason: string,
     seen: string | null = null,
     wontOpen = false,
     category: "missing_link" | "followed" = "missing_link"
   ): Promise<TriageOutcome> =>
-    wontOpen || saysWontOpen(messageText) || (await regionSaid()) === "hk"
+    wontOpen ||
+    saysWontOpen(messageText) ||
+    saysLinkTrouble(messageText) ||
+    (await regionSaid()) === "hk"
       ? linkWontOpen(reason, seen)
-      : canSeeNothing(category, reason, seen);
-
-  // "I cannot see the link" (看不到, 睇唔到). The owner's rule (2026-12-15):
-  // where their page has a Google Docs copy, the copy goes, as for a link
-  // that will not open: the same link again was what people in Hong Kong
-  // kept getting, and it did not open. Where there is no copy it may just
-  // mean it never came, and the link is sent again as before.
-  const canSeeNothing = async (
-    category: "missing_link" | "followed",
-    reason: string,
-    seen: string | null
-  ): Promise<TriageOutcome> => {
-    if (saysCantSee(messageText) && (await regionSaid()) !== "elsewhere") {
-      const { copy } = await findCopy();
-      if (copy) return deliverCopy(copy, REASON.cantSee, REASON.cantSeeSent, seen);
-    }
-    return resendLink(category, reason, seen);
-  };
+      : resendLink(category, reason, seen);
 
   // The running campaign that delivers a tutorial page, if there is one.
   const findCampaignForPage = async (key: string): Promise<string | null> => {
@@ -1725,6 +1759,7 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
       // What the person already holds is not offered to them again.
       const held = new Set(pages.map((p) => p.key));
       written = await writeReply({
+        link: await describeLink(),
         message: messageText,
         reason,
         pages: pages.map((p) => ({ title: p.title, url: p.url, content: p.content })),
@@ -1871,6 +1906,23 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
     return turn === "not_course" || turn === "unread" ? forget() : turn;
   }
 
+  // The link they were sent will not open, however they say it: the owner's
+  // rule (2026-12-18). The Google Docs copy of the newest link sent to them
+  // goes at once, before any model reads the message, so "香港用不了 Claude"
+  // or "地區不能用" is never taken for a question about Claude, and nobody
+  // has to write a second time. Only while they do not have the copy yet:
+  // after that, what they write is read like anything else (and "still will
+  // not open" goes through linkWontOpen).
+  if (!inCourse && saysLinkTrouble(messageText)) {
+    const { copy } = await findCopy();
+    if (copy) {
+      if (!(await copySent(copy))) return giveCopy(copy, null);
+      // They have it, and it still will not open: how to open it, then the
+      // owner. A question ("用其他 AI 可以嗎？") is read like anything else.
+      if (!ASKS_SOMETHING.test(messageText)) return linkWontOpen(REASON.docsTip);
+    }
+  }
+
   // Pictures, videos, voice notes, files. A picture the model can look at —
   // it is usually the screenshot of whatever went wrong — and the message is
   // then answered like any other the page does not settle. A video, a voice
@@ -1912,7 +1964,7 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
     // Macau, mainland China: answered, and neither a yes nor a no. His.
     if (saysInMacauOrMainland(messageText)) {
       await clearAskedRegion(account.instagramId, senderId);
-      return escalate("missing_link", REASON.elsewhere);
+      return sendDocs(REASON.inHongKong);
     }
     let answer: "yes" | "no" | "other" = saysNotInHongKong(messageText)
       ? "no"
@@ -2040,27 +2092,6 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
     return respond("course", REASON.courseOther, [], { hold: true });
   }
 
-  // Said outright, in a few words: in Hong Kong, and the link will not open.
-  // No model is needed to send the copy that does.
-  if (
-    !canned &&
-    isShort(messageText) &&
-    saysWontOpen(messageText) &&
-    namesTheLink(messageText) &&
-    saysInHongKong(messageText)
-  ) {
-    return sendDocs(REASON.inHongKong);
-  }
-  // Claude will not open where they are, said in a few words: "在香港開不到
-  // Claude", "香港不支援", or Claude's own screen typed back ("Unavailable",
-  // "unsupported country"). The owner's rule (2026-12-15): that is the link
-  // not opening, and where their page has a Google Docs copy it goes at once,
-  // with no question first and nothing left for him to answer. Macau and
-  // mainland China stay his; without a copy, the usual way below.
-  if (isShort(messageText) && saysRegionBlocked(messageText) && (await regionSaid()) !== "elsewhere") {
-    const { copy } = await findCopy();
-    if (copy) return deliverCopy(copy, REASON.regionBlocked, REASON.regionBlockedSent, null);
-  }
   // "It never came": sent again, unless they are in Hong Kong, where the link
   // would not open anyway (cannotGetLink).
   if (canned === "missing_link") return cannotGetLink(REASON.missingLink);
