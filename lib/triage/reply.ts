@@ -95,6 +95,12 @@ export interface Written {
   /** A sentence for the owner: why it is his, or what was answered. */
   why: string;
   /**
+   * True when the person is asking about the owner's paid service, or may want
+   * to hire him, as opposed to asking about a tool or a tutorial. It changes
+   * how the notice looks, not what is sent.
+   */
+  client: boolean;
+  /**
    * Why the reply must not go out by itself, when it must not: it is shown to
    * the owner as a draft instead. Null when it may be sent.
    */
@@ -155,9 +161,10 @@ seen：對方有傳圖片時，用一句話寫圖片上看到什麼，給創作�
 why：一句話，給創作者看：交給他的原因，或你回答了什麼。
 offers：reply 說要傳給對方的那一支教學在【他做過的教學】裡的編號；reply 沒有這樣說就填 0。
 wontOpen：resend 填 true 時，對方說的或截圖顯示的是連結或頁面本身打不開（點了打不開、一片空白、Claude 的頁面顯示這個地區不能用、說香港開不到或用不了 Claude、只傳 unavailable 或 unsupported country、點了只跑到 Claude 而沒有內容、說連到的是 Claude 不是他以為的頁面），填 true；沒收到、找不到按鈕、電腦上那則訊息顯示 No longer available，填 false。resend 是 false 就填 false。
+client：對方在打聽他的付費服務，或可能想請他做事，填 true：問一對一、課程、陪跑、顧問、企業導入，問他的公司做什麼、能解決什麼、怎麼收費，想請他幫自己的公司或店做自動化。只是問工具、教學、連結怎麼用，請他拍某個主題的教學，分享自己的工作，談業配或互相宣傳，閒聊，都填 false。這一格只影響他收到的通知長什麼樣子，不影響上面怎麼決定。
 
 只輸出一個 JSON 物件，不要有其他文字：
-{"owner":false,"resend":false,"wontOpen":false,"reply":"回覆內容","offers":0,"seen":"","why":"一句話"}
+{"owner":false,"resend":false,"wontOpen":false,"reply":"回覆內容","offers":0,"seen":"","why":"一句話","client":false}
 
 ${guideBlock(["tone", "answers", "unanswered", "ownerOnly"])}`;
 
@@ -172,8 +179,9 @@ export const REPLY_SCHEMA = {
     offers: { type: "integer" },
     seen: { type: "string" },
     why: { type: "string" },
+    client: { type: "boolean" },
   },
-  required: ["owner", "resend", "wontOpen", "reply", "offers", "seen", "why"],
+  required: ["owner", "resend", "wontOpen", "reply", "offers", "seen", "why", "client"],
   additionalProperties: false,
 } as const;
 
@@ -258,6 +266,7 @@ export function parseWritten(
     offeredKey: null,
     seen,
     hold: null,
+    client: parsed.client === true,
   };
 
   // The tutorial the words offer to send, when they do and it is one of his.
@@ -305,7 +314,7 @@ export function parseWritten(
     hold = "回覆裡有簡體字，要你看過才發";
   }
 
-  return { reply, owner: false, resend: false, wontOpen: false, offeredKey, seen, why, hold };
+  return { ...nothing, reply, owner: false, offeredKey, why, hold };
 }
 
 /**

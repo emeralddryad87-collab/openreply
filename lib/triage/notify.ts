@@ -7,9 +7,12 @@ import {
 } from "@/lib/triage/config";
 import {
   claimNotifySlot,
+  getClientMark,
   getNoticeThread,
   isQuietFor,
+  saveClientMark,
   saveNoticeThread,
+  type ClientMark,
   type NoticeDraft,
   type NoticeLine,
   type NoticeThread,
@@ -43,6 +46,12 @@ import {
  * Every notice has one more button, for the person it is about: "暫停 AI 回覆"
  * while the automatic replies look after them, "繼續 AI 回覆" while they do
  * not (the owner's wish, 2026-12-01).
+ *
+ * Someone asking about the owner's paid service must not be lost among the
+ * people asking about a tutorial (his wish, 2026-12-20). Their notice opens
+ * with a red line, ends in a tag that lists every such notice when tapped, and
+ * is pinned to the top of the chat: one pin per person, always their newest
+ * notice. They stay marked for two weeks after they last asked.
  */
 
 /** What was answered or done already, shown under the person's message. */
@@ -73,7 +82,13 @@ export interface EscalationNotice {
    * the button that pauses or resumes the automatic replies for this person.
    */
   logId?: string;
+  /** The person is asking about the owner's paid service: the notice stands out. */
+  client?: boolean;
 }
+
+/** What marks a client's notice. Telegram lists every message with the tag when it is tapped. */
+export const CLIENT_TAG = "#客戶";
+const clientHead = (name: string) => `🔴🔴🔴 客戶詢問：${name} 🔴🔴🔴`;
 
 const IG_USERNAME = /^[A-Za-z0-9._]{1,30}$/;
 const LINE_CHAR_LIMIT = 300;
@@ -127,7 +142,8 @@ const isTap = (line: NoticeLine) => line.kind === "paused" || line.kind === "res
 export function formatNotice(
   sender: { senderName?: string | null; senderId: string },
   lines: NoticeLine[],
-  draft: NoticeDraft | null = null
+  draft: NoticeDraft | null = null,
+  client = false
 ): string {
   const username =
     sender.senderName && IG_USERNAME.test(sender.senderName) ? sender.senderName : null;
@@ -142,8 +158,12 @@ export function formatNotice(
       : lastKind === "auto" || lastKind === "did"
         ? "IG 私訊 AI 已處理"
         : "IG 私訊需要你回";
-  const head = `${state}：${noticeName(sender)}`;
-  const tail = username ? `https://www.instagram.com/${username}/` : "";
+  // A client's name goes in the red line: the bar of pinned messages shows
+  // only the first few words of each.
+  const head = client ? `${clientHead(noticeName(sender))}\n${state}` : `${state}：${noticeName(sender)}`;
+  const tail = [username ? `https://www.instagram.com/${username}/` : "", client ? CLIENT_TAG : ""]
+    .filter(Boolean)
+    .join("\n");
 
   const render = (shown: NoticeLine[]) =>
     [head, ...shown.map(renderLine), draft ? `草稿：${draft.text}` : "", tail]
@@ -227,7 +247,9 @@ export type TelegramMethod =
   | "editMessageText"
   | "editMessageReplyMarkup"
   | "deleteMessage"
-  | "answerCallbackQuery";
+  | "answerCallbackQuery"
+  | "pinChatMessage"
+  | "unpinChatMessage";
 
 /** The lines one message adds to a notice: the message, what a picture showed, what was done. */
 function linesFor(notice: EscalationNotice, at: number): NoticeLine[] {
@@ -277,20 +299,73 @@ export async function telegram(
   return ((await response.json().catch(() => null)) as { result?: { message_id?: number } }) ?? {};
 }
 
+/** The mark of a client, or null. Not knowing must not cost the owner the notice. */
+async function readClientMark(notice: EscalationNotice): Promise<ClientMark | null> {
+  try {
+    return await getClientMark(notice.instagramAccountId, notice.senderId);
+  } catch (error) {
+    const name = error instanceof Error ? error.name : "Error";
+    console.error(`[Triage] Could not read who is a client (${name})`);
+    return null;
+  }
+}
+
+/**
+ * Keep a client's newest notice pinned, and only that one. The notice is in
+ * the chat already: whatever goes wrong here, it has been delivered.
+ */
+async function keepPinned(
+  token: string,
+  chatId: string,
+  notice: EscalationNotice,
+  mark: ClientMark | null,
+  messageId: number,
+  /** The copy that was just deleted: Telegram took its pin away with it. */
+  removedId: number | null
+): Promise<void> {
+  try {
+    let pinned = mark?.pinned ?? null;
+    if (pinned !== messageId) {
+      const done = await telegram(token, "pinChatMessage", {
+        chat_id: chatId,
+        message_id: messageId,
+        disable_notification: true,
+      });
+      if (done) {
+        if (pinned !== null && pinned !== removedId) {
+          await telegram(token, "unpinChatMessage", { chat_id: chatId, message_id: pinned });
+        }
+        pinned = messageId;
+      }
+    }
+    await saveClientMark(notice.instagramAccountId, notice.senderId, {
+      askedAt: notice.client || !mark ? Date.now() : mark.askedAt,
+      pinned,
+    });
+  } catch (error) {
+    const name = error instanceof Error ? error.name : "Error";
+    console.error(`[Triage] Could not pin a client's notice (${name})`);
+  }
+}
+
 async function notifyTelegram(
   token: string,
   chatId: string,
   notice: EscalationNotice,
-  ring: boolean
+  asksToRing: boolean
 ): Promise<boolean> {
   const now = Date.now();
   const thread = await getNoticeThread(notice.instagramAccountId, notice.senderId);
+  const mark = await readClientMark(notice);
+  const client = notice.client === true || thread?.client === true || mark !== null;
+  // The first word from a new client rings, whoever answered it.
+  const ring = asksToRing || (client && mark === null && thread?.client !== true);
   const lines = [...(thread?.lines ?? []), ...linesFor(notice, now)].slice(-NOTICE_MAX_LINES);
   // A notice that only tells arrives without a sound, and does not count as
   // the phone having rung: the next one that needs the owner still rings.
   const quiet = Boolean(notice.handled) && !ring;
   let draft = draftToShow(notice.draft, thread?.draft ?? null);
-  const text = formatNotice(notice, lines, draft);
+  const text = formatNotice(notice, lines, draft, client);
   // The newest row of this person the notice knows of: what the pause button
   // points at. A notice sent without one keeps the row it had.
   const pauseLogId = notice.logId ?? thread?.logId ?? null;
@@ -322,7 +397,9 @@ async function notifyTelegram(
         senderName: notice.senderName,
         draft,
         logId: pauseLogId,
+        ...(client ? { client } : {}),
       });
+      if (client) await keepPinned(token, chatId, notice, mark, thread.messageId, null);
       return true;
     }
     // The owner deleted that message by hand: send the stack afresh below.
@@ -342,7 +419,7 @@ async function notifyTelegram(
     draft = null;
     sent = await telegram(token, "sendMessage", {
       chat_id: chatId,
-      text: formatNotice(notice, lines, null),
+      text: formatNotice(notice, lines, null, client),
       disable_web_page_preview: true,
       ...(quiet ? { disable_notification: true } : {}),
     });
@@ -367,7 +444,11 @@ async function notifyTelegram(
       senderName: notice.senderName,
       draft,
       logId: pauseLogId,
+      ...(client ? { client } : {}),
     });
+    if (client) {
+      await keepPinned(token, chatId, notice, mark, messageId, thread?.messageId ?? null);
+    }
   }
   return true;
 }
@@ -405,7 +486,12 @@ export async function updateNotice(
   const edited = await telegram(telegramBotToken, "editMessageText", {
     chat_id: telegramChatId,
     message_id: next.messageId,
-    text: formatNotice({ senderName: next.senderName, senderId }, next.lines, draft),
+    text: formatNotice(
+      { senderName: next.senderName, senderId },
+      next.lines,
+      draft,
+      next.client === true
+    ),
     disable_web_page_preview: true,
     ...(keyboard ? { reply_markup: keyboard } : {}),
   });
@@ -421,7 +507,7 @@ async function sendWebhook(
   // nothing could be done with it there.
   const { draft: _draft, ...posted } = notice;
   void _draft;
-  const text = formatNotice(notice, linesFor(notice, Date.now()));
+  const text = formatNotice(notice, linesFor(notice, Date.now()), null, notice.client === true);
   const response = await fetch(url, {
     method: "POST",
     headers: {

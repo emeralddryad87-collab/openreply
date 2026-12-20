@@ -5,6 +5,7 @@ import {
   ATTACHMENT_MAX_IMAGES,
   ATTACHMENT_URL_SECONDS,
   BOT_ACTIVITY_SECONDS,
+  CLIENT_SECONDS,
   COURSE_SECONDS,
   EDIT_PROMPT_SECONDS,
   HANDOFF_QUIET_SECONDS,
@@ -393,6 +394,8 @@ export interface NoticeThread {
    * has no such button.
    */
   logId?: string | null;
+  /** The person asked about the owner's paid service: the notice stands out. */
+  client?: boolean;
 }
 
 export async function getNoticeThread(
@@ -424,6 +427,49 @@ export async function saveNoticeThread(
   await getRedisConnection().set(
     noticeKey(accountId, userId),
     JSON.stringify(thread),
+    "EX",
+    Math.max(remaining, 60)
+  );
+}
+
+const clientKey = (accountId: string, userId: string) =>
+  `triage:client:${accountId}:${userId}`;
+
+/**
+ * Someone who asked about the owner's paid service. Kept apart from the
+ * notice, which starts afresh every day: the next day's notice is still a
+ * client's, and takes the place of the one pinned before it.
+ */
+export interface ClientMark {
+  /** When they last asked about the service, in ms. */
+  askedAt: number;
+  /** The notice of theirs that is pinned in the owner's chat, if one is. */
+  pinned: number | null;
+}
+
+export async function getClientMark(
+  accountId: string,
+  userId: string
+): Promise<ClientMark | null> {
+  const raw = await getRedisConnection().get(clientKey(accountId, userId));
+  if (!raw) return null;
+  try {
+    const mark = JSON.parse(raw) as ClientMark;
+    return typeof mark.askedAt === "number" ? mark : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveClientMark(
+  accountId: string,
+  userId: string,
+  mark: ClientMark
+): Promise<void> {
+  const remaining = Math.ceil((mark.askedAt + CLIENT_SECONDS * 1000 - Date.now()) / 1000);
+  await getRedisConnection().set(
+    clientKey(accountId, userId),
+    JSON.stringify(mark),
     "EX",
     Math.max(remaining, 60)
   );

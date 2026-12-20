@@ -859,6 +859,8 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
    * business, and it is forgotten (see `forget`).
    */
   const outsider = stranger && !inCourse;
+  /** Asking about the owner's paid service: his notice about them stands out. */
+  let isClient = inCourse;
 
   const record = async (
     category: string,
@@ -966,6 +968,7 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
         reason,
         // The row the pause button under the notice points at.
         logId,
+        ...(isClient ? { client: true } : {}),
         ...(options.draft === undefined ? {} : { draft: options.draft }),
         ...(options.handled ? { handled: options.handled } : {}),
         ...(options.seen ? { seen: options.seen } : {}),
@@ -1739,6 +1742,7 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
     images: FetchedImage[] = [],
     options: { hold?: boolean } = {}
   ): Promise<TriageOutcome> => {
+    if (category === "course") isClient = true;
     // Only where a reply could go out. Everywhere else the owner is told.
     if (mode !== "full" || !isAiConfigured()) return escalate(category, reason);
     const held = options.hold === true || stranger;
@@ -1774,6 +1778,7 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
     if (await overtaken()) return GAVE_WAY;
     if (!written) return escalate(category, reason);
 
+    if (written.client) isClient = true;
     const seen = written.seen || null;
     const why = written.why || reason;
     if (written.resend) {
@@ -1834,6 +1839,7 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
     if ((await saidToday(["course"])) >= COURSE_DAILY_REPLIES) {
       return escalate("course", REASON.courseCap);
     }
+    isClient = true;
     const reason = why ? `${COURSE_REASON[step.kind]}｜${why}` : COURSE_REASON[step.kind];
     const outcome = await deliver("course", step.text, { reason, exact: true });
     if (outcome.action === "REPLIED") {

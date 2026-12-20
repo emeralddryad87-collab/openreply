@@ -380,6 +380,29 @@ describe("a message that names nothing of the service", () => {
   });
 });
 
+// 2026-12-20: the notice about someone asking for the service stands out.
+describe("the notice about someone asking for the service", () => {
+  const told = () => mockNotifyOwner.mock.calls.map(([notice]) => notice.client);
+
+  it("is marked from the script's first line on", async () => {
+    mockReadCourseTurn.mockResolvedValue(read({ intent: "inquiry" }));
+    await send("想了解你的陪跑服務");
+    expect(told()).toEqual([true]);
+  });
+
+  it("is marked when only the reply writer sees it", async () => {
+    mockWriteReply.mockResolvedValue(wrote({ owner: true, why: "問公司能幫什麼", client: true }));
+    await send("你們那邊可以幫小店做哪些事");
+    expect(told()).toEqual([true]);
+  });
+
+  it("is not marked for a question about a tutorial", async () => {
+    mockWriteReply.mockResolvedValue(wrote({ reply: "照第一步做就可以", why: "回答步驟" }));
+    await send("這個外掛要裝在哪裡");
+    expect(told()).toEqual([undefined]);
+  });
+});
+
 describe("with no script on file", () => {
   beforeEach(() => {
     mockLoadCourseScript.mockResolvedValue(null);

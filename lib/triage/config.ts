@@ -216,6 +216,12 @@ export const NOTIFY_COOLDOWN_SECONDS = 30 * 60;
 /** One person's messages are stacked into one notice for this long. */
 export const NOTICE_THREAD_SECONDS = 24 * 60 * 60;
 
+/**
+ * How long someone who asked about the owner's paid service is marked as a
+ * client in his notices, from the last time they asked.
+ */
+export const CLIENT_SECONDS = 14 * 24 * 60 * 60;
+
 /** How many of a person's latest lines one notice shows: their messages and what was answered. */
 export const NOTICE_MAX_LINES = 12;
 

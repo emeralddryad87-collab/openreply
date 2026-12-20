@@ -69,6 +69,10 @@ describe("notifyOwner", () => {
   const methods = () => calls().map(([method]) => method);
   const lastText = () => calls().filter(([m]) => m !== "deleteMessage").at(-1)?.[1].text as string;
 
+  /** The notice as it was last sent or redrawn, whatever was pinned after it. */
+  const lastSent = () =>
+    calls().filter(([m]) => m === "sendMessage" || m === "editMessageText").at(-1)?.[1].text as string;
+
   function telegramAccepts() {
     fetchMock.mockImplementation(async (url: string) => ({
       ok: true,
@@ -114,6 +118,117 @@ describe("notifyOwner", () => {
     expect(isNotifyConfigured()).toBe(false);
     expect(await notifyOwner(notice("想找你合作"))).toBe(false);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  // His wish of 2026-12-20: someone asking about his paid service must not be
+  // lost among the people asking about a tutorial.
+  describe("on Telegram: a client's notice stands out", () => {
+    beforeEach(configureTelegram);
+    const client = (text: string, senderId = "user_1") => ({ ...notice(text, senderId), client: true });
+    const pins = () => calls().filter(([m]) => m === "pinChatMessage" || m === "unpinChatMessage");
+
+    it("opens with the red line and the name, ends in the tag, and is pinned", async () => {
+      expect(await notifyOwner(client("有一對一的課程嗎"))).toBe(true);
+
+      expect(lastSent()).toBe(
+        [
+          "🔴🔴🔴 客戶詢問：fan 🔴🔴🔴",
+          "IG 私訊需要你回",
+          "15:53「有一對一的課程嗎」",
+          "https://www.instagram.com/fan/",
+          "#客戶",
+        ].join("\n")
+      );
+      expect(pins()).toEqual([
+        ["pinChatMessage", { chat_id: "987", message_id: 100, disable_notification: true }],
+      ]);
+    });
+
+    it("leaves everyone else's notice as it was, and pins nothing", async () => {
+      await notifyOwner(notice("這一步要怎麼做"));
+
+      expect(lastSent()).not.toContain("客戶");
+      expect(pins()).toEqual([]);
+    });
+
+    it("rings for the first word from a new client, though the model answered it", async () => {
+      const handled = { kind: "auto" as const, text: "好的" };
+      await notifyOwner({ ...notice("謝謝"), handled });
+      await notifyOwner({ ...client("你們公司可以幫我們做什麼"), handled });
+      await notifyOwner({ ...client("我做餐飲"), handled });
+
+      const sends = calls().filter(([m]) => m === "sendMessage");
+      expect(sends[0][1].disable_notification).toBe(true);
+      expect(sends[1][1].disable_notification).toBeUndefined();
+      // Within half an hour of the ring the next line is added quietly.
+      expect(sends).toHaveLength(2);
+      expect(methods().at(-1)).toBe("editMessageText");
+    });
+
+    it("stays marked for what the person writes next, and is pinned once", async () => {
+      await notifyOwner(client("有一對一的課程嗎"));
+      await notifyOwner(notice("我做餐飲"));
+
+      expect(lastSent()).toContain("🔴🔴🔴 客戶詢問：fan 🔴🔴🔴");
+      expect(pins()).toHaveLength(1);
+    });
+
+    it("pins the fresh copy when the notice is sent again", async () => {
+      await notifyOwner(client("有一對一的課程嗎"));
+      vi.advanceTimersByTime(40 * MINUTE);
+      await notifyOwner(notice("我做餐飲"));
+
+      // The old copy is deleted, and its pin went with it: nothing to unpin.
+      expect(pins().map(([m, body]) => [m, body.message_id])).toEqual([
+        ["pinChatMessage", 100],
+        ["pinChatMessage", 101],
+      ]);
+    });
+
+    it("keeps one pin per person: the next day's notice takes the place of the last", async () => {
+      await notifyOwner(client("有一對一的課程嗎"));
+      vi.advanceTimersByTime(25 * HOUR);
+      await notifyOwner(notice("我想好了"));
+
+      expect(lastSent()).toContain("客戶詢問");
+      expect(pins().map(([m, body]) => [m, body.message_id])).toEqual([
+        ["pinChatMessage", 100],
+        ["pinChatMessage", 101],
+        ["unpinChatMessage", 100],
+      ]);
+    });
+
+    it("is an ordinary notice again two weeks after they last asked", async () => {
+      await notifyOwner(client("有一對一的課程嗎"));
+      vi.advanceTimersByTime(15 * 24 * HOUR);
+      await notifyOwner(notice("連結打不開"));
+
+      expect(lastSent()).not.toContain("客戶");
+    });
+
+    it("is delivered even when Telegram will not pin it, and tries again next time", async () => {
+      let refuse = true;
+      fetchMock.mockImplementation(async (url: string) =>
+        refuse && String(url).endsWith("/pinChatMessage")
+          ? { ok: false, status: 400 }
+          : { ok: true, status: 200, json: async () => ({ ok: true, result: { message_id: 100 } }) }
+      );
+      expect(await notifyOwner(client("有一對一的課程嗎"))).toBe(true);
+      refuse = false;
+      expect(await notifyOwner(client("我做餐飲"))).toBe(true);
+
+      expect(pins()).toHaveLength(2);
+    });
+
+    it("still looks like a client's after the owner acted on it", async () => {
+      await notifyOwner(client("有一對一的課程嗎"));
+      await updateNotice("ig_1", "user_1", (thread) => ({
+        ...thread,
+        lines: [...thread.lines, { at: Date.now(), text: "有的", kind: "out" as const }],
+      }));
+
+      expect(lastSent()).toContain("🔴🔴🔴 客戶詢問：fan 🔴🔴🔴\nIG 私訊已回");
+    });
   });
 
   describe("on Telegram: one person, one message", () => {

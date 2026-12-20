@@ -279,6 +279,25 @@ so, and the notice arrives without a sound:
     15:53 🤖 AI 已回「這是 Claude Code 還沒裝好哦，先照官方這頁裝起來～」
     https://www.instagram.com/some_fan/
 
+Someone asking about the owner's paid service stands out from the people asking
+about a tutorial (his wish, 12-20). Their notice opens with a red line, ends in
+a tag that lists every such notice when tapped, and is pinned to the top of the
+chat:
+
+    🔴🔴🔴 客戶詢問：fan 🔴🔴🔴
+    IG 私訊 AI 已處理
+    15:53「有一對一的課程嗎」
+    15:53 🤖 AI 已回「…」
+    https://www.instagram.com/fan/
+    #客戶
+
+A person is marked when they are in a talk about the service (course.ts), or
+when the reply writer says they are asking about it (`client`), and stays
+marked for two weeks after they last asked (`CLIENT_SECONDS`). Their first
+marked notice rings, whoever answered it. One person has one pin, always their
+newest notice; the owner unpins what he is done with. A pin Telegram refuses
+costs nothing but the pin.
+
 The phone rings for what needs the owner (`IG 私訊需要你回`). A quiet notice
 does not count as a ring, so the next message that needs him still rings.
 

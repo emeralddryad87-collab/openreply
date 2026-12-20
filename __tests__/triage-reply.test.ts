@@ -162,6 +162,7 @@ describe("buildReplyMessages", () => {
       "offers",
       "seen",
       "why",
+      "client",
     ]);
     expect(REPLY_SCHEMA.additionalProperties).toBe(false);
   });
@@ -195,7 +196,17 @@ describe("parseWritten", () => {
       seen: "",
       why: "回答怎麼確認安裝",
       hold: null,
+      client: false,
     });
+  });
+
+  // 2026-12-20: someone asking about his paid service is marked in the notice,
+  // whatever is done with the message.
+  it("says whether the person is asking about his paid service", () => {
+    expect(parse({ reply: "好的", client: true })?.client).toBe(true);
+    expect(parse({ owner: true, reply: "可以呀～", client: true })?.client).toBe(true);
+    expect(parse({ reply: "好的" })?.client).toBe(false);
+    expect(parse({ reply: "好的", client: "yes" })?.client).toBe(false);
   });
 
   // 2026-12-02: a message that is the owner's used to come with nothing. He
@@ -210,6 +221,7 @@ describe("parseWritten", () => {
       seen: "",
       why: "對方想談合作",
       hold: null,
+      client: false,
     });
   });
 
