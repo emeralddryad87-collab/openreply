@@ -368,28 +368,101 @@ export async function sendPrivateReplyWithLinkButton(
  * Send a plain-text direct message to a user by their Instagram-scoped ID.
  * Used to deliver the reveal message after a button postback.
  */
+/** How many times a text message is tried before it counts as not sent. */
+export const SEND_ATTEMPTS = 3;
+/** How long to wait before each new try, in ms. */
+export const SEND_RETRY_DELAYS_MS = [2_000, 6_000];
+
+/**
+ * Nothing came back at all: the connection dropped ("fetch failed") or timed
+ * out. An answer from Instagram, even an error, is not one of these.
+ */
+export function isNetworkFailure(error: unknown): boolean {
+  if (error instanceof TypeError) return true;
+  return error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError");
+}
+
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Whether a text sent since `since` is in the conversation already: a request
+ * can reach Instagram before the line drops, and the person must not get the
+ * same message twice. Null when it is not there, or cannot be told.
+ */
+async function findSentMessage(
+  accessToken: string,
+  instagramAccountId: string,
+  userId: string,
+  message: string,
+  since: number
+): Promise<{ recipient_id: string; message_id: string } | null> {
+  const url = new URL(`${instagramGraphBase()}/${instagramAccountId}/conversations`);
+  url.searchParams.set("platform", "instagram");
+  url.searchParams.set("user_id", userId);
+  url.searchParams.set("fields", "messages.limit(5){id,message,from,created_time}");
+  url.searchParams.set("access_token", accessToken);
+  try {
+    const response = await fetch(url.toString(), { signal: AbortSignal.timeout(10_000) });
+    const data = await handleResponse<{ data?: InstagramConversation[] }>(response);
+    const wanted = message.trim();
+    // A minute of slack for the difference between our clock and theirs.
+    const found = (data.data?.[0]?.messages?.data ?? []).find(
+      (m) =>
+        m.from?.id === instagramAccountId &&
+        (m.message ?? "").trim() === wanted &&
+        Date.parse(m.created_time ?? "") >= since - 60_000
+    );
+    return found ? { recipient_id: userId, message_id: found.id } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Send a text message. When the connection drops and nothing comes back, it
+ * is tried again, a few seconds later, up to SEND_ATTEMPTS times in all; before
+ * each new try the conversation is read, in case the message got there after
+ * all (the owner's wish, 2026-12-23: one reply was lost to a dropped line).
+ * An error Instagram answers with is not tried again: it would say the same.
+ */
 export async function sendDirectMessage(
   accessToken: string,
   instagramAccountId: string,
   userId: string,
   message: string
 ): Promise<{ recipient_id: string; message_id: string }> {
-  const response = await fetch(
-    `${instagramGraphBase()}/${instagramAccountId}/messages`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${accessToken}`,
-      },
-      body: JSON.stringify({
-        recipient: { id: userId },
-        message: { text: message },
-      }),
+  const startedAt = Date.now();
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const response = await fetch(
+        `${instagramGraphBase()}/${instagramAccountId}/messages`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: JSON.stringify({
+            recipient: { id: userId },
+            message: { text: message },
+          }),
+        }
+      );
+      return await handleResponse(response);
+    } catch (error) {
+      if (!isNetworkFailure(error) || attempt >= SEND_ATTEMPTS) throw error;
+      console.error(`[Meta] A message could not be sent (try ${attempt}); trying again`);
+      await pause(SEND_RETRY_DELAYS_MS[attempt - 1] ?? SEND_RETRY_DELAYS_MS.at(-1) ?? 0);
+      const arrived = await findSentMessage(
+        accessToken,
+        instagramAccountId,
+        userId,
+        message,
+        startedAt
+      );
+      if (arrived) return arrived;
     }
-  );
-
-  return handleResponse(response);
+  }
 }
 
 /**
