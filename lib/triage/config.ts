@@ -92,19 +92,21 @@ export function followPromptAsText(prompt: string | null | undefined): string {
 // Said in public, under a comment whose message Instagram refused: the person
 // was told there that it had been sent, and found an empty thread. No link
 // and no word about following: they write in, and the usual answers follow.
+// It names no keyword either: most campaigns answer any comment and have
+// none, so whatever the person writes next is taken as the request.
 // Several wordings, so that the same sentence is not posted over and over.
 const RESCUE_REPLIES = [
-  "不好意思 私訊沒有傳成功 麻煩你私訊我「{keyword}」 我再傳一次給你",
-  "抱歉 私訊好像沒有送到你那邊 你私訊我「{keyword}」 我馬上重傳",
-  "系統出了點狀況 私訊沒傳到 麻煩私訊我「{keyword}」 我再傳給你",
-  "抱歉讓你白跑一趟 私訊沒有送成功 私訊我「{keyword}」就會重新傳給你",
+  "不好意思 私訊沒有傳成功 麻煩你私訊我一下 我再傳一次給你",
+  "抱歉 私訊好像沒有送到你那邊 你私訊我一下 我馬上重傳",
+  "系統出了點狀況 私訊沒傳到 麻煩私訊我一下 我再傳給你",
+  "抱歉讓你白跑一趟 私訊沒有送成功 你私訊我一下就會重新傳給你",
 ] as const;
 
 /** One of the wordings: the same one every time for the same log row. */
-export function rescueReplyFor(keyword: string, seed: string): string {
+export function rescueReplyFor(seed: string): string {
   let sum = 0;
   for (const char of seed) sum += char.codePointAt(0) ?? 0;
-  return RESCUE_REPLIES[sum % RESCUE_REPLIES.length].replace("{keyword}", keyword);
+  return RESCUE_REPLIES[sum % RESCUE_REPLIES.length];
 }
 
 /** How long a rescue reply is remembered, so that none is posted twice. */

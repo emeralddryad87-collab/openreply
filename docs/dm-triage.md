@@ -123,9 +123,11 @@ everything else they write.
 
 The people whose message was refused before that change cannot be sent
 anything: their comment's private reply is used up. They get one public reply
-under their comment instead, asking them to write in with the keyword
+under their comment instead, asking them to write in
 (`processRescueReply`, queued by hand as `process-rescue-reply` jobs a few an
-hour). It names no link and says nothing about following. Each row is answered
+hour). It names no link and no keyword, and says nothing about following:
+whatever they write next is taken as the request and goes through the follow
+check. Each row is answered
 once; nobody who has their link or is already being asked in a message gets
 one; the first refusal by Instagram calls off the rest and tells the owner.
 Remove any waiting `process-rescue-reply` jobs before rolling the worker back:

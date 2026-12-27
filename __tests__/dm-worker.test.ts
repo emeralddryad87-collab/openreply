@@ -1962,11 +1962,11 @@ describe("DM Worker — a rescue reply under a comment whose message was refused
     const [token, commentId, text] = mockSendCommentReply.mock.calls[0];
     expect(token).toBe("decrypted_token");
     expect(commentId).toBe("comment_555");
-    expect(text).toContain("私訊我「Google」");
-    expect(text).not.toMatch(/https?:|追蹤|@/);
+    expect(text).toContain("私訊我一下");
+    expect(text).not.toMatch(/https?:|追蹤|@|「/);
     expect(mockClaimRescue).toHaveBeenCalledWith("log_1");
-    // What they write back is answered like a tap.
-    expect(mockMarkTextPrompt).toHaveBeenCalledWith("ig_456", "commenter_999", "auto_789");
+    // Whatever they write next is the request.
+    expect(mockMarkTextPrompt).toHaveBeenCalledWith("ig_456", "commenter_999", "any:auto_789");
     expect(mockStopRescue).not.toHaveBeenCalled();
     // No message is sent: the comment's private reply is used up.
     expect(mockSendPrivateReply).not.toHaveBeenCalled();
@@ -2016,6 +2016,39 @@ describe("DM Worker — a rescue reply under a comment whose message was refused
     expect(mockStopRescue).toHaveBeenCalledWith("ig_456");
     expect(mockSendOwnerAlert).toHaveBeenCalledTimes(1);
   });
+
+  it.each(["你好", "Google", "我剛剛有留言 可是私訊點開是空的 可以再傳一次嗎", "?"])(
+    "takes whatever they write next as the request, for a confirmed follower only: %s",
+    async (text) => {
+      mockPrisma.automation.findMany.mockResolvedValue([]);
+      mockPrisma.automation.findFirst.mockResolvedValue({ id: "auto_789", keywords: [] });
+      mockFindKeywordCampaign.mockResolvedValue(null);
+      mockClaimTriage.mockResolvedValue(null);
+      mockQueueAdd.mockResolvedValue({});
+      mockGetTextPrompt.mockResolvedValue("any:auto_789");
+
+      await getProcessor()({
+        name: "process-message",
+        data: { instagramAccountId: "ig_456", messageId: "mid_9", messageText: text, senderId: "commenter_999" },
+        id: "message_job_rescued",
+        attemptsMade: 0,
+      });
+
+      const queued = mockQueueAdd.mock.calls.filter(([name]) => name === "process-postback");
+      expect(queued).toHaveLength(1);
+      expect(queued[0][1]).toEqual({
+        instagramAccountId: "ig_456",
+        userId: "commenter_999",
+        payload: "followcheck:auto_789",
+        plainText: true,
+        strictFollow: true,
+      });
+      // The next message is no longer taken as the request by itself.
+      expect(mockMarkTextPrompt).toHaveBeenCalledWith("ig_456", "commenter_999", "auto_789");
+      expect(mockClaimTriage).not.toHaveBeenCalled();
+      expect(mockRunTriage).not.toHaveBeenCalled();
+    }
+  );
 
   it("posts nothing when it cannot tell whether it was called off", async () => {
     mockIsRescueStopped.mockRejectedValue(new Error("redis down"));

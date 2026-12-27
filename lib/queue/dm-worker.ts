@@ -1027,7 +1027,9 @@ async function processFollowUp(job: Job<ProcessFollowUpJob>): Promise<void> {
  * prompt's button was. They are waiting when the prompt reached them as words
  * (there is no button to tap), or when their comment's message never arrived
  * at all. The campaign's keyword, typed again, means the same, and so does a
- * bare "ok" to the prompt. Anything else they write is for triage.
+ * bare "ok" to the prompt. Anything else they write is for triage, except
+ * from someone a rescue reply asked to write in: their next message, in any
+ * words, is the request.
  *
  * Quiet, like a tap: the owner is not told of each one.
  */
@@ -1041,10 +1043,13 @@ async function answerTextPrompt(input: {
   try {
     const kind = classifyCanned(messageText);
     const typed = messageText.trim().toLowerCase();
-    // Nothing this long is one of those answers: do not look anything up.
-    if (kind !== "followed" && kind !== "ack" && typed.length > 20) return false;
+    const mark = await getTextPrompt(instagramAccountId, senderId);
+    // Asked, under their comment, to write in: anything they write answers it.
+    const anyReply = mark?.startsWith(ANY_REPLY) ?? false;
+    // Otherwise nothing this long is one of those answers.
+    if (!anyReply && kind !== "followed" && kind !== "ack" && typed.length > 20) return false;
 
-    let automationId = await getTextPrompt(instagramAccountId, senderId);
+    let automationId = anyReply && mark ? mark.slice(ANY_REPLY.length) : mark;
     const prompted = automationId !== null;
     if (!automationId) {
       if (kind === "ack") return false;
@@ -1067,6 +1072,7 @@ async function answerTextPrompt(input: {
     });
     if (!automation) return false;
     const answers =
+      anyReply ||
       kind === "followed" ||
       (prompted && kind === "ack") ||
       automation.keywords.some((keyword) => keyword.trim().toLowerCase() === typed);
@@ -1085,6 +1091,9 @@ async function answerTextPrompt(input: {
       },
       { jobId: `typed_${messageId.replace(/[^A-Za-z0-9_-]/g, "")}` }
     );
+    // Only the first message is taken that way: a second one sent right after
+    // it must not send the same thing twice.
+    if (anyReply) await rememberTextPrompt(instagramAccountId, senderId, automation.id);
     return true;
   } catch (error) {
     console.error("[DM Worker] Could not answer a typed follow:", formatError(error));
@@ -1454,6 +1463,10 @@ async function processTriage(job: Job<ProcessTriageJob>): Promise<void> {
   await resumeTriage(job.data.logId);
 }
 
+// The mark left by a rescue reply, which asks for a message in any words:
+// the next thing that person writes is taken as the request, whatever it says.
+const ANY_REPLY = "any:";
+
 // What Meta says when the comment is no longer there to be answered.
 const COMMENT_GONE = /does not exist|cannot be found|unsupported (post|get) request/i;
 
@@ -1480,13 +1493,11 @@ async function processRescueReply(job: Job<ProcessRescueJob>): Promise<void> {
       commentId: true,
       commenterId: true,
       automationId: true,
-      matchedKeyword: true,
       createdAt: true,
       workspaceId: true,
       automation: {
         select: {
           isActive: true,
-          keywords: true,
           instagramAccount: { select: { instagramId: true, accessToken: true } },
         },
       },
@@ -1496,8 +1507,6 @@ async function processRescueReply(job: Job<ProcessRescueJob>): Promise<void> {
   const account = log.automation.instagramAccount;
   if (!log.automation.isActive || account.instagramId !== instagramAccountId) return;
   if (!account.accessToken) return;
-  const keyword = (log.matchedKeyword ?? log.automation.keywords[0] ?? "").trim();
-  if (!keyword) return;
 
   // They have their link by now, or a message is already asking them.
   const delivered = await prisma.dmLog.findFirst({
@@ -1523,7 +1532,7 @@ async function processRescueReply(job: Job<ProcessRescueJob>): Promise<void> {
   if (!(await claimRescue(dmLogId))) return;
 
   try {
-    await sendCommentReply(accessToken, log.commentId, rescueReplyFor(keyword, dmLogId));
+    await sendCommentReply(accessToken, log.commentId, rescueReplyFor(dmLogId));
   } catch (error) {
     const message = formatError(error);
     // Meta's own errors carry their code; anything else is the connection.
@@ -1539,8 +1548,8 @@ async function processRescueReply(job: Job<ProcessRescueJob>): Promise<void> {
     return;
   }
 
-  // What they write back ("ok", the keyword, "已追蹤") is answered like a tap.
-  await rememberTextPrompt(instagramAccountId, log.commenterId, log.automationId);
+  // They were asked to write in, in any words: whatever comes next is the tap.
+  await rememberTextPrompt(instagramAccountId, log.commenterId, ANY_REPLY + log.automationId);
   try {
     await prisma.operationalEvent.create({
       data: {
