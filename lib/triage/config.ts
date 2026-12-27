@@ -89,6 +89,30 @@ export function followPromptAsText(prompt: string | null | undefined): string {
   return withoutButton !== text ? withoutButton : `${text}\n\n${CANNED_REPLIES.follow_first}`;
 }
 
+// Said in public, under a comment whose message Instagram refused: the person
+// was told there that it had been sent, and found an empty thread. No link
+// and no word about following: they write in, and the usual answers follow.
+// Several wordings, so that the same sentence is not posted over and over.
+const RESCUE_REPLIES = [
+  "不好意思 私訊沒有傳成功 麻煩你私訊我「{keyword}」 我再傳一次給你",
+  "抱歉 私訊好像沒有送到你那邊 你私訊我「{keyword}」 我馬上重傳",
+  "系統出了點狀況 私訊沒傳到 麻煩私訊我「{keyword}」 我再傳給你",
+  "抱歉讓你白跑一趟 私訊沒有送成功 私訊我「{keyword}」就會重新傳給你",
+] as const;
+
+/** One of the wordings: the same one every time for the same log row. */
+export function rescueReplyFor(keyword: string, seed: string): string {
+  let sum = 0;
+  for (const char of seed) sum += char.codePointAt(0) ?? 0;
+  return RESCUE_REPLIES[sum % RESCUE_REPLIES.length].replace("{keyword}", keyword);
+}
+
+/** How long a rescue reply is remembered, so that none is posted twice. */
+export const RESCUE_ONCE_SECONDS = 30 * 24 * 60 * 60;
+
+/** Replies that could not be posted before the rest are called off. */
+export const RESCUE_MAX_SKIPS = 3;
+
 /** How long a follow prompt sent as words waits for its answer. */
 export const TEXT_PROMPT_SECONDS = 7 * 24 * 60 * 60;
 

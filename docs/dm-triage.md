@@ -121,6 +121,16 @@ worker checks the follow and sends the link as text, without telling the owner
 arrived can type the same words, and counts as a campaign contact for
 everything else they write.
 
+The people whose message was refused before that change cannot be sent
+anything: their comment's private reply is used up. They get one public reply
+under their comment instead, asking them to write in with the keyword
+(`processRescueReply`, queued by hand as `process-rescue-reply` jobs a few an
+hour). It names no link and says nothing about following. Each row is answered
+once; nobody who has their link or is already being asked in a message gets
+one; the first refusal by Instagram calls off the rest and tells the owner.
+Remove any waiting `process-rescue-reply` jobs before rolling the worker back:
+an older worker would take them for comments.
+
 Two rules about sign-off lines follow from the same idea and need no model:
 
 - While a question of the same person is still waiting for the owner (handed

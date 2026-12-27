@@ -62,7 +62,7 @@ vi.mock("@/lib/meta/client", () => ({
   sendDirectMessageWithButton: mockSendDirectMessageWithButton,
   sendDirectMessage: mockSendDirectMessage,
   sendDirectMessageWithLinkButton: mockSendDirectMessageWithLinkButton,
-  sendCommentReply: vi.fn(),
+  sendCommentReply: mockSendCommentReply,
   MetaApiError: class MetaApiError extends Error {
     code: number;
     constructor(
@@ -114,6 +114,7 @@ vi.mock("@/lib/queue/client", () => ({
   FOLLOWUP_JOB_NAME: "process-followup",
   MESSAGE_JOB_NAME: "process-message",
   TRIAGE_JOB_NAME: "process-triage",
+  RESCUE_JOB_NAME: "process-rescue-reply",
 }));
 
 vi.mock("bullmq", () => {
@@ -140,6 +141,12 @@ const {
   mockMarkTextPrompt,
   mockGetTextPrompt,
   mockClearTextPrompt,
+  mockSendCommentReply,
+  mockSendOwnerAlert,
+  mockClaimRescue,
+  mockStopRescue,
+  mockIsRescueStopped,
+  mockCountRescueSkip,
   mockFindKeywordCampaign,
   mockAskToComment,
 } = vi.hoisted(() => ({
@@ -153,6 +160,12 @@ const {
   mockMarkTextPrompt: vi.fn(),
   mockGetTextPrompt: vi.fn(),
   mockClearTextPrompt: vi.fn(),
+  mockSendCommentReply: vi.fn(),
+  mockSendOwnerAlert: vi.fn(),
+  mockClaimRescue: vi.fn(),
+  mockStopRescue: vi.fn(),
+  mockIsRescueStopped: vi.fn(),
+  mockCountRescueSkip: vi.fn(),
   mockFindKeywordCampaign: vi.fn(
     async () =>
       null as {
@@ -182,6 +195,13 @@ vi.mock("@/lib/triage/state", () => ({
   markTextPrompt: mockMarkTextPrompt,
   getTextPrompt: mockGetTextPrompt,
   clearTextPrompt: mockClearTextPrompt,
+  claimRescue: mockClaimRescue,
+  stopRescue: mockStopRescue,
+  isRescueStopped: mockIsRescueStopped,
+  countRescueSkip: mockCountRescueSkip,
+}));
+vi.mock("@/lib/triage/notify", () => ({
+  sendOwnerAlert: mockSendOwnerAlert,
 }));
 
 import { createDMWorker } from "../lib/queue/dm-worker";
@@ -269,6 +289,18 @@ beforeEach(() => {
   mockMarkTextPrompt.mockResolvedValue(undefined);
   mockGetTextPrompt.mockResolvedValue(null);
   mockClearTextPrompt.mockResolvedValue(undefined);
+  mockSendCommentReply.mockReset();
+  mockSendCommentReply.mockResolvedValue({ id: "reply_1" });
+  mockSendOwnerAlert.mockResolvedValue(true);
+  mockClaimRescue.mockReset();
+  mockClaimRescue.mockResolvedValue(true);
+  mockStopRescue.mockResolvedValue(undefined);
+  mockIsRescueStopped.mockReset();
+  mockIsRescueStopped.mockResolvedValue(false);
+  mockCountRescueSkip.mockReset();
+  mockCountRescueSkip.mockResolvedValue(1);
+  mockGetTextPrompt.mockReset();
+  mockGetTextPrompt.mockResolvedValue(null);
 
   mockPrisma.automation.findMany.mockResolvedValue([mockAutomation]);
   mockPrisma.automation.findFirst.mockResolvedValue(null);
@@ -1890,5 +1922,104 @@ describe("DM Worker — a typed answer to a follow prompt sent as words", () => 
     );
     expect(mockSendDirectMessage).toHaveBeenCalledTimes(1);
     expect(mockClearTextPrompt).toHaveBeenCalledWith("ig_456", "commenter_999");
+  });
+});
+
+// 2026-12-27: the people whose message Instagram refused are told so under
+// their comment, slowly, and everything stops at the first refusal.
+describe("DM Worker — a rescue reply under a comment whose message was refused", () => {
+  const failedLog = {
+    status: "FAILED",
+    commentId: "comment_555",
+    commenterId: "commenter_999",
+    automationId: "auto_789",
+    matchedKeyword: "Google",
+    createdAt: new Date("2026-12-27T05:00:00Z"),
+    workspaceId: "workspace_123",
+    automation: {
+      isActive: true,
+      keywords: ["Google"],
+      instagramAccount: { instagramId: "ig_456", accessToken: "encrypted_token_abc" },
+    },
+  };
+  const rescue = (data: Record<string, unknown> = {}) => ({
+    name: "process-rescue-reply",
+    data: { instagramAccountId: "ig_456", dmLogId: "log_1", ...data },
+    id: "rescue_log_1",
+    attemptsMade: 0,
+  });
+
+  beforeEach(() => {
+    mockPrisma.dmLog.findUnique.mockResolvedValue(failedLog);
+    mockPrisma.dmLog.findFirst.mockResolvedValue(null);
+    mockPrisma.operationalEvent.create.mockResolvedValue({});
+  });
+
+  it("posts one reply that names the keyword, with no link and no word about following", async () => {
+    await getProcessor()(rescue());
+
+    expect(mockSendCommentReply).toHaveBeenCalledTimes(1);
+    const [token, commentId, text] = mockSendCommentReply.mock.calls[0];
+    expect(token).toBe("decrypted_token");
+    expect(commentId).toBe("comment_555");
+    expect(text).toContain("私訊我「Google」");
+    expect(text).not.toMatch(/https?:|追蹤|@/);
+    expect(mockClaimRescue).toHaveBeenCalledWith("log_1");
+    // What they write back is answered like a tap.
+    expect(mockMarkTextPrompt).toHaveBeenCalledWith("ig_456", "commenter_999", "auto_789");
+    expect(mockStopRescue).not.toHaveBeenCalled();
+    // No message is sent: the comment's private reply is used up.
+    expect(mockSendPrivateReply).not.toHaveBeenCalled();
+    expect(mockSendDirectMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["everything was called off", () => mockIsRescueStopped.mockResolvedValue(true)],
+    ["the row is gone", () => mockPrisma.dmLog.findUnique.mockResolvedValue(null)],
+    ["the message went through after all", () => mockPrisma.dmLog.findUnique.mockResolvedValue({ ...failedLog, status: "SENT" })],
+    ["the row is not a comment", () => mockPrisma.dmLog.findUnique.mockResolvedValue({ ...failedLog, commentId: "reveal:commenter_999" })],
+    ["the campaign is off", () => mockPrisma.dmLog.findUnique.mockResolvedValue({ ...failedLog, automation: { ...failedLog.automation, isActive: false } })],
+    ["it is another account's", () => mockPrisma.dmLog.findUnique.mockResolvedValue({ ...failedLog, automation: { ...failedLog.automation, instagramAccount: { instagramId: "ig_other", accessToken: "x" } } })],
+    ["they have their link by now", () => mockPrisma.dmLog.findFirst.mockResolvedValue({ id: "later" })],
+    ["a message is already asking them", () => mockGetTextPrompt.mockResolvedValue("auto_789")],
+    ["it was posted before", () => mockClaimRescue.mockResolvedValue(false)],
+  ])("posts nothing when %s", async (_name, arrange) => {
+    arrange();
+    await getProcessor()(rescue());
+    expect(mockSendCommentReply).not.toHaveBeenCalled();
+    expect(mockStopRescue).not.toHaveBeenCalled();
+  });
+
+  it("calls off all the rest, and tells the owner, the first time Instagram refuses", async () => {
+    mockSendCommentReply.mockRejectedValue(
+      new Error("Action blocked (/v25.0/comment_555/replies) [code=368 sub=- type=OAuthException trace=x]")
+    );
+    await getProcessor()(rescue());
+
+    expect(mockStopRescue).toHaveBeenCalledWith("ig_456");
+    expect(mockSendOwnerAlert).toHaveBeenCalledTimes(1);
+    expect(mockMarkTextPrompt).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "Unsupported post request. Object with ID 'comment_555' does not exist [code=100 sub=33 type=x trace=x]",
+    "fetch failed",
+  ])("skips one that cannot be posted, and stops only at the third: %s", async (message) => {
+    mockSendCommentReply.mockRejectedValue(new Error(message));
+    mockCountRescueSkip.mockResolvedValue(2);
+    await getProcessor()(rescue());
+    expect(mockStopRescue).not.toHaveBeenCalled();
+    expect(mockSendOwnerAlert).not.toHaveBeenCalled();
+
+    mockCountRescueSkip.mockResolvedValue(3);
+    await getProcessor()(rescue({ dmLogId: "log_2" }));
+    expect(mockStopRescue).toHaveBeenCalledWith("ig_456");
+    expect(mockSendOwnerAlert).toHaveBeenCalledTimes(1);
+  });
+
+  it("posts nothing when it cannot tell whether it was called off", async () => {
+    mockIsRescueStopped.mockRejectedValue(new Error("redis down"));
+    await expect(getProcessor()(rescue())).rejects.toThrow();
+    expect(mockSendCommentReply).not.toHaveBeenCalled();
   });
 });

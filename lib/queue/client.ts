@@ -98,8 +98,17 @@ export interface ProcessTriageJob {
   heldBack?: string[];
 }
 
+// One public reply under a comment whose message Instagram refused, so that
+// the person knows to write in (see processRescueReply). Carries only the id
+// of the failed log row.
+export interface ProcessRescueJob {
+  instagramAccountId: string;
+  dmLogId: string;
+}
+
 export type DmQueueJob =
   | ProcessCommentJob
+  | ProcessRescueJob
   | ProcessPostbackJob
   | ProcessFollowUpJob
   | ProcessMessageJob
@@ -109,6 +118,7 @@ export const POSTBACK_JOB_NAME = "process-postback";
 export const FOLLOWUP_JOB_NAME = "process-followup";
 export const MESSAGE_JOB_NAME = "process-message";
 export const TRIAGE_JOB_NAME = "process-triage";
+export const RESCUE_JOB_NAME = "process-rescue-reply";
 
 let dmQueue: Queue<DmQueueJob> | null = null;
 

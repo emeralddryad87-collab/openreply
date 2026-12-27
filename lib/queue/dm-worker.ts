@@ -5,8 +5,10 @@ import {
   MESSAGE_JOB_NAME,
   POSTBACK_JOB_NAME,
   FOLLOWUP_JOB_NAME,
+  RESCUE_JOB_NAME,
   TRIAGE_JOB_NAME,
   type DmQueueJob,
+  type ProcessRescueJob,
   type ProcessCommentJob,
   type ProcessMessageJob,
   type ProcessPostbackJob,
@@ -40,16 +42,23 @@ import {
   CANNED_REPLIES,
   followPromptAsText,
   getReplyDelaySecondsFor,
+  RESCUE_MAX_SKIPS,
+  rescueReplyFor,
   TEXT_PROMPT_SECONDS,
 } from "@/lib/triage/config";
+import { sendOwnerAlert } from "@/lib/triage/notify";
 import { askToComment, findKeywordCampaign } from "@/lib/triage/keyword-dm";
 import {
+  claimRescue,
   clearTextPrompt,
+  countRescueSkip,
   getTextPrompt,
+  isRescueStopped,
   markBotActivity,
   markOffered,
   markTextPrompt,
   releaseResend,
+  stopRescue,
 } from "@/lib/triage/state";
 import { reserveDMSlot } from "@/lib/utils/rate-limiter";
 import {
@@ -1445,6 +1454,108 @@ async function processTriage(job: Job<ProcessTriageJob>): Promise<void> {
   await resumeTriage(job.data.logId);
 }
 
+// What Meta says when the comment is no longer there to be answered.
+const COMMENT_GONE = /does not exist|cannot be found|unsupported (post|get) request/i;
+
+/**
+ * One public reply under a comment whose message Instagram refused (the
+ * button refusals of 2026-12-26/27). The person was told in public that it
+ * had been sent and found an empty thread; the comment's only private reply
+ * is used up, so a reply under the comment is the one way left to reach them.
+ * It asks them to write in, and what they write is answered like a tap.
+ *
+ * Careful by design: a few an hour (the delays are set when they are queued),
+ * each row once, and nothing to anyone who has their link or is already being
+ * asked in a message. The first refusal by Instagram calls off all the rest
+ * and tells the owner; so do three that could not be posted for any reason.
+ */
+async function processRescueReply(job: Job<ProcessRescueJob>): Promise<void> {
+  const { instagramAccountId, dmLogId } = job.data;
+  if (!dmLogId || (await isRescueStopped(instagramAccountId))) return;
+
+  const log = await prisma.dmLog.findUnique({
+    where: { id: dmLogId },
+    select: {
+      status: true,
+      commentId: true,
+      commenterId: true,
+      automationId: true,
+      matchedKeyword: true,
+      createdAt: true,
+      workspaceId: true,
+      automation: {
+        select: {
+          isActive: true,
+          keywords: true,
+          instagramAccount: { select: { instagramId: true, accessToken: true } },
+        },
+      },
+    },
+  });
+  if (!log || log.status !== "FAILED" || log.commentId.includes(":")) return;
+  const account = log.automation.instagramAccount;
+  if (!log.automation.isActive || account.instagramId !== instagramAccountId) return;
+  if (!account.accessToken) return;
+  const keyword = (log.matchedKeyword ?? log.automation.keywords[0] ?? "").trim();
+  if (!keyword) return;
+
+  // They have their link by now, or a message is already asking them.
+  const delivered = await prisma.dmLog.findFirst({
+    where: {
+      commenterId: log.commenterId,
+      automationId: log.automationId,
+      status: "SENT",
+      dmSentAt: { gte: log.createdAt },
+    },
+    select: { id: true },
+  });
+  if (delivered) return;
+  if (await getTextPrompt(instagramAccountId, log.commenterId)) return;
+
+  let accessToken: string;
+  try {
+    accessToken = decryptToken(account.accessToken);
+  } catch {
+    return;
+  }
+
+  // Claimed before it is posted: an unclear failure must never post it twice.
+  if (!(await claimRescue(dmLogId))) return;
+
+  try {
+    await sendCommentReply(accessToken, log.commentId, rescueReplyFor(keyword, dmLogId));
+  } catch (error) {
+    const message = formatError(error);
+    // Meta's own errors carry their code; anything else is the connection.
+    const refused = /\[code=/.test(message) && !COMMENT_GONE.test(message);
+    const skips = await countRescueSkip(instagramAccountId);
+    console.error("[DM Worker] Rescue reply not posted:", message);
+    if (refused || skips >= RESCUE_MAX_SKIPS) {
+      await stopRescue(instagramAccountId);
+      await sendOwnerAlert(
+        `補回覆留言的工作已經全部停止：${refused ? "Instagram 拒絕了一則" : `有 ${skips} 則發不出去`}。還沒補到的人不會再收到回覆。`
+      );
+    }
+    return;
+  }
+
+  // What they write back ("ok", the keyword, "已追蹤") is answered like a tap.
+  await rememberTextPrompt(instagramAccountId, log.commenterId, log.automationId);
+  try {
+    await prisma.operationalEvent.create({
+      data: {
+        workspaceId: log.workspaceId,
+        source: "WORKER",
+        level: "INFO",
+        message: "Rescue reply posted under a comment whose message was refused",
+        payload: { dmLogId },
+      },
+    });
+  } catch (error) {
+    console.error("[DM Worker] Could not record a rescue reply:", formatError(error));
+  }
+}
+
 /** The Instagram user a comment, button-tap or follow-up job is about. */
 function jobUserId(job: Job<DmQueueJob>): string | null {
   const data = job.data as Partial<ProcessCommentJob & ProcessPostbackJob>;
@@ -1500,6 +1611,9 @@ async function dispatchJob(job: Job<DmQueueJob>): Promise<void> {
   }
   if (job.name === TRIAGE_JOB_NAME) {
     return processTriage(job as Job<ProcessTriageJob>);
+  }
+  if (job.name === RESCUE_JOB_NAME) {
+    return processRescueReply(job as Job<ProcessRescueJob>);
   }
   return processComment(job as Job<ProcessCommentJob>);
 }

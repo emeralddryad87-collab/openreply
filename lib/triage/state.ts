@@ -14,6 +14,7 @@ import {
   OFFER_SECONDS,
   OWNER_QUIET_SECONDS,
   PAUSE_SECONDS,
+  RESCUE_ONCE_SECONDS,
   RESEND_ONCE_SECONDS,
   TEXT_PROMPT_SECONDS,
 } from "@/lib/triage/config";
@@ -277,6 +278,39 @@ export async function getTextPrompt(
 
 export async function clearTextPrompt(accountId: string, userId: string): Promise<void> {
   await getRedisConnection().del(textPromptKey(accountId, userId));
+}
+
+const rescueDoneKey = (dmLogId: string) => `triage:rescue:done:${dmLogId}`;
+const rescueStopKey = (accountId: string) => `triage:rescue:stopped:${accountId}`;
+const rescueSkipKey = (accountId: string) => `triage:rescue:skips:${accountId}`;
+
+/** True the first time only: a rescue reply is never posted twice for a row. */
+export async function claimRescue(dmLogId: string): Promise<boolean> {
+  const result = await getRedisConnection().set(
+    rescueDoneKey(dmLogId),
+    "1",
+    "EX",
+    RESCUE_ONCE_SECONDS,
+    "NX"
+  );
+  return result === "OK";
+}
+
+/** Call off every rescue reply still waiting for this account. */
+export async function stopRescue(accountId: string): Promise<void> {
+  await getRedisConnection().set(rescueStopKey(accountId), "1", "EX", RESCUE_ONCE_SECONDS);
+}
+
+export async function isRescueStopped(accountId: string): Promise<boolean> {
+  return (await getRedisConnection().get(rescueStopKey(accountId))) !== null;
+}
+
+/** Count a rescue reply that could not be posted; returns the count so far. */
+export async function countRescueSkip(accountId: string): Promise<number> {
+  const redis = getRedisConnection();
+  const count = await redis.incr(rescueSkipKey(accountId));
+  await redis.expire(rescueSkipKey(accountId), RESCUE_ONCE_SECONDS);
+  return count;
 }
 
 const attachmentKey = (logId: string) => `triage:attachment:${logId}`;
