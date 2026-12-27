@@ -15,6 +15,7 @@ import {
   OWNER_QUIET_SECONDS,
   PAUSE_SECONDS,
   RESEND_ONCE_SECONDS,
+  TEXT_PROMPT_SECONDS,
 } from "@/lib/triage/config";
 
 /**
@@ -245,6 +246,37 @@ export async function releaseResend(
   automationId: string
 ): Promise<void> {
   await getRedisConnection().del(resendKey(accountId, userId, automationId));
+}
+
+const textPromptKey = (accountId: string, userId: string) =>
+  `triage:textprompt:${accountId}:${userId}`;
+
+/**
+ * The campaign whose follow prompt this person was sent as words, with no
+ * button to tap: their "已追蹤" is the tap. Forgotten once the link is sent.
+ */
+export async function markTextPrompt(
+  accountId: string,
+  userId: string,
+  automationId: string
+): Promise<void> {
+  await getRedisConnection().set(
+    textPromptKey(accountId, userId),
+    automationId,
+    "EX",
+    TEXT_PROMPT_SECONDS
+  );
+}
+
+export async function getTextPrompt(
+  accountId: string,
+  userId: string
+): Promise<string | null> {
+  return getRedisConnection().get(textPromptKey(accountId, userId));
+}
+
+export async function clearTextPrompt(accountId: string, userId: string): Promise<void> {
+  await getRedisConnection().del(textPromptKey(accountId, userId));
 }
 
 const attachmentKey = (logId: string) => `triage:attachment:${logId}`;

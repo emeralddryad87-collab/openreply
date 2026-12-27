@@ -502,30 +502,48 @@ async function prepare(
 
   // Eligibility: only people we sent a campaign DM to recently. Checked before
   // anything is written, so an ordinary conversation leaves no trace here.
-  const priorLogs: PriorLog[] = await prisma.dmLog.findMany({
+  const since = new Date(Date.now() - getEligibleDays() * DAY_MS);
+  const priorSelect = {
+    commenterName: true,
+    commentId: true,
+    automation: {
+      select: {
+        id: true,
+        isActive: true,
+        keywords: true,
+        followUpEnabled: true,
+        followUpMessage: true,
+        trackedLinks: { select: { destinationUrl: true } },
+      },
+    },
+  } as const;
+  let priorLogs: PriorLog[] = await prisma.dmLog.findMany({
     where: {
       instagramAccountId: account.id,
       commenterId: senderId,
       status: "SENT",
-      dmSentAt: { gte: new Date(Date.now() - getEligibleDays() * DAY_MS) },
+      dmSentAt: { gte: since },
     },
     orderBy: { dmSentAt: "desc" },
     take: 3,
-    select: {
-      commenterName: true,
-      commentId: true,
-      automation: {
-        select: {
-          id: true,
-          isActive: true,
-          keywords: true,
-          followUpEnabled: true,
-          followUpMessage: true,
-          trackedLinks: { select: { destinationUrl: true } },
-        },
-      },
-    },
+    select: priorSelect,
   });
+  // Someone who commented and whose message Instagram did not deliver is not
+  // a stranger either: "I commented but there is nothing in it" (12-27) has to
+  // be answered, not left out for want of a message that went through.
+  if (priorLogs.length === 0) {
+    priorLogs = await prisma.dmLog.findMany({
+      where: {
+        instagramAccountId: account.id,
+        commenterId: senderId,
+        status: "FAILED",
+        createdAt: { gte: since },
+      },
+      orderBy: { createdAt: "desc" },
+      take: 3,
+      select: priorSelect,
+    });
+  }
   if (priorLogs.length === 0) {
     // The one exception: someone who writes about the owner's paid service,
     // when he has filed a script for it (course.ts), and only where a reply

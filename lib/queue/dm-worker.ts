@@ -21,7 +21,6 @@ import {
   getUserFollowStatus,
   sendCommentReply,
   sendDirectMessage,
-  sendDirectMessageWithButton,
   sendDirectMessageWithLinkButton,
   sendPrivateReply,
   sendPrivateReplyWithButton,
@@ -36,9 +35,22 @@ import {
   runTriage,
   type TriageInput,
 } from "@/lib/triage";
-import { CANNED_REPLIES, getReplyDelaySecondsFor } from "@/lib/triage/config";
+import { classifyCanned } from "@/lib/triage/classify";
+import {
+  CANNED_REPLIES,
+  followPromptAsText,
+  getReplyDelaySecondsFor,
+  TEXT_PROMPT_SECONDS,
+} from "@/lib/triage/config";
 import { askToComment, findKeywordCampaign } from "@/lib/triage/keyword-dm";
-import { markBotActivity, markOffered, releaseResend } from "@/lib/triage/state";
+import {
+  clearTextPrompt,
+  getTextPrompt,
+  markBotActivity,
+  markOffered,
+  markTextPrompt,
+  releaseResend,
+} from "@/lib/triage/state";
 import { reserveDMSlot } from "@/lib/utils/rate-limiter";
 import {
   releaseWorkspaceDMReservation,
@@ -119,6 +131,23 @@ function buildInlineLinkFallback(
     bodyText;
   const extraUrls = trackedLinks.slice(1).map((link) => buildTrackedUrl(link.slug));
   return extraUrls.length > 0 ? `${base}\n${extraUrls.join("\n")}` : base;
+}
+
+/**
+ * Remember that this person was asked, in words, to follow and to say so, so
+ * that what they type back is taken as the tap (see answerTextPrompt). Never
+ * allowed to fail a send that has already gone out.
+ */
+async function rememberTextPrompt(
+  instagramAccountId: string,
+  userId: string,
+  automationId: string
+): Promise<void> {
+  try {
+    await markTextPrompt(instagramAccountId, userId, automationId);
+  } catch (error) {
+    console.error("[DM Worker] Could not remember a follow prompt:", formatError(error));
+  }
 }
 
 type RevealAutomation = {
@@ -598,20 +627,22 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
             : `reveal:${automation.id}`
         );
       } else if (sendFollowPrompt) {
-        const promptText = renderMessageWithoutLink({
-          message:
-            automation.followPromptMessage ||
-            "quick favor before i send your link. i don't make any money from this, it's free. if you want to support me, just don't unfollow after, and star the repo on github if it helps you. tap the button once you're following and i'll send it over",
-          commenterName,
-        });
-        await sendPrivateReplyWithButton(
+        // As words, never with a button. Instagram refuses a button message to
+        // anyone who does not follow the account ("Service temporarily
+        // unavailable", code 2 / 1545133), and the refusal still uses up the
+        // comment's only private reply: the person finds an empty thread and
+        // nothing can be sent after it. Whether someone who never wrote to the
+        // account follows it cannot be looked up, so it cannot be tried first.
+        await sendPrivateReply(
           accessToken,
           automation.instagramAccount.instagramId,
           commentId,
-          promptText,
-          automation.followPromptButtonLabel || "i'm following",
-          `followcheck:${automation.id}`
+          renderMessageWithoutLink({
+            message: followPromptAsText(automation.followPromptMessage),
+            commenterName,
+          })
         );
+        await rememberTextPrompt(instagramAccountId, commenterId, automation.id);
       } else if (automation.trackedLinks.length > 0) {
         // Try button template first; if Meta rejects it, fall back to inline links.
         const bodyText =
@@ -793,49 +824,29 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
     const follows = await getUserFollowStatus(accessToken, userId);
     if (follows === false || (strictFollow && follows !== true)) {
       if (fallback) return;
-      if (plainText) {
-        // Asked in words, with nothing to tap: the person types that they
-        // followed, and DM triage sends the link then. For that to work, what
-        // triage counted as its one re-send is given back, and the offer this
-        // was fulfilling is opened again.
-        try {
-          await sendDirectMessage(
-            accessToken,
-            automation.instagramAccount.instagramId,
-            userId,
-            CANNED_REPLIES.follow_first
-          );
-        } catch (error) {
-          console.log("[DM Worker] Failed to send the follow request:", formatError(error));
-        }
-        try {
-          await releaseResend(instagramAccountId, userId, automation.id);
-          if (offer) await markOffered(instagramAccountId, userId, offer);
-        } catch (error) {
-          console.error("[Triage] Could not reopen a re-send:", error);
-        }
-        return;
-      }
-      const promptText = renderMessageWithoutLink({
-        message:
-          automation.followPromptMessage ||
-          "quick favor before i send your link. i don't make any money from this, it's free. if you want to support me, just don't unfollow after, and star the repo on github if it helps you. tap the button once you're following and i'll send it over",
-        commenterName,
-      });
+      // Asked in words, with nothing to tap: Instagram refuses a button to
+      // someone who does not follow (see processComment). The person types
+      // that they followed, and the link is sent then. For that to work, what
+      // triage counted as its one re-send is given back, and the offer this
+      // was fulfilling is opened again.
       try {
-        await sendDirectMessageWithButton(
+        await sendDirectMessage(
           accessToken,
           automation.instagramAccount.instagramId,
           userId,
-          promptText,
-          automation.followPromptButtonLabel || "i'm following",
-          `followcheck:${automation.id}`
+          CANNED_REPLIES.follow_first
         );
       } catch (error) {
-        console.log(
-          "[DM Worker] Failed to re-send follow prompt:",
-          formatError(error)
-        );
+        console.log("[DM Worker] Failed to send the follow request:", formatError(error));
+      }
+      // Taking an offer is triage's to follow up; everything else is answered
+      // the way a tap is.
+      if (!offer) await rememberTextPrompt(instagramAccountId, userId, automation.id);
+      try {
+        await releaseResend(instagramAccountId, userId, automation.id);
+        if (offer) await markOffered(instagramAccountId, userId, offer);
+      } catch (error) {
+        console.error("[Triage] Could not reopen a re-send:", error);
       }
       return;
     }
@@ -872,6 +883,11 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
       "postback",
       plainText === true
     );
+    try {
+      await clearTextPrompt(instagramAccountId, userId);
+    } catch (error) {
+      console.error("[DM Worker] Could not forget a follow prompt:", formatError(error));
+    }
     // Optional appreciation follow-up: once the link has been delivered, send a
     // short thank-you. It is scheduled as its own delayed job so it can go out
     // some minutes later (followUpDelayMinutes) rather than immediately. The
@@ -994,6 +1010,76 @@ async function processFollowUp(job: Job<ProcessFollowUpJob>): Promise<void> {
       "[DM Worker] Failed to send follow-up message:",
       formatError(error)
     );
+  }
+}
+
+/**
+ * "已追蹤", typed by someone waiting for their link: what a tap on the follow
+ * prompt's button was. They are waiting when the prompt reached them as words
+ * (there is no button to tap), or when their comment's message never arrived
+ * at all. The campaign's keyword, typed again, means the same, and so does a
+ * bare "ok" to the prompt. Anything else they write is for triage.
+ *
+ * Quiet, like a tap: the owner is not told of each one.
+ */
+async function answerTextPrompt(input: {
+  instagramAccountId: string;
+  senderId: string;
+  messageId: string;
+  messageText: string;
+}): Promise<boolean> {
+  const { instagramAccountId, senderId, messageId, messageText } = input;
+  try {
+    const kind = classifyCanned(messageText);
+    const typed = messageText.trim().toLowerCase();
+    // Nothing this long is one of those answers: do not look anything up.
+    if (kind !== "followed" && kind !== "ack" && typed.length > 20) return false;
+
+    let automationId = await getTextPrompt(instagramAccountId, senderId);
+    const prompted = automationId !== null;
+    if (!automationId) {
+      if (kind === "ack") return false;
+      const last = await prisma.dmLog.findFirst({
+        where: {
+          instagramAccount: { instagramId: instagramAccountId },
+          commenterId: senderId,
+          createdAt: { gte: new Date(Date.now() - TEXT_PROMPT_SECONDS * 1000) },
+        },
+        orderBy: { updatedAt: "desc" },
+        select: { status: true, automationId: true },
+      });
+      if (last?.status !== "FAILED") return false;
+      automationId = last.automationId;
+    }
+
+    const automation = await prisma.automation.findFirst({
+      where: { id: automationId, isActive: true },
+      select: { id: true, keywords: true },
+    });
+    if (!automation) return false;
+    const answers =
+      kind === "followed" ||
+      (prompted && kind === "ack") ||
+      automation.keywords.some((keyword) => keyword.trim().toLowerCase() === typed);
+    if (!answers) return false;
+
+    await getDMQueue().add(
+      POSTBACK_JOB_NAME,
+      {
+        instagramAccountId,
+        userId: senderId,
+        payload: `followcheck:${automation.id}`,
+        // Words again: a button would be refused if they do not follow after all.
+        plainText: true,
+        // Only "I followed" claims to follow; the other two do not.
+        ...(kind === "followed" ? {} : { strictFollow: true }),
+      },
+      { jobId: `typed_${messageId.replace(/[^A-Za-z0-9_-]/g, "")}` }
+    );
+    return true;
+  } catch (error) {
+    console.error("[DM Worker] Could not answer a typed follow:", formatError(error));
+    return false;
   }
 }
 
@@ -1184,20 +1270,17 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
 
     try {
       if (sendFollowPrompt) {
-        const promptText = renderMessageWithoutLink({
-          message:
-            automation.followPromptMessage ||
-            "Almost there! Follow me and tap the button below to grab your link 💛",
-          commenterName,
-        });
-        await sendDirectMessageWithButton(
+        // As words: a button is refused to someone who does not follow.
+        await sendDirectMessage(
           accessToken,
           automation.instagramAccount.instagramId,
           senderId,
-          promptText,
-          automation.followPromptButtonLabel || "I'm following ✅",
-          `followcheck:${automation.id}`
+          renderMessageWithoutLink({
+            message: followPromptAsText(automation.followPromptMessage),
+            commenterName,
+          })
         );
+        await rememberTextPrompt(instagramAccountId, senderId, automation.id);
       } else {
         await sendRevealDirectMessage(
           accessToken,
@@ -1276,6 +1359,14 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
   }
 
   if (claimed) return;
+
+  // "已追蹤" from someone who was asked to type it, and is waiting for a link.
+  if (
+    !job.data.isStoryReply &&
+    (await answerTextPrompt({ instagramAccountId, senderId, messageId, messageText }))
+  ) {
+    return;
+  }
 
   // A campaign keyword typed as a DM instead of a comment: the person is asked
   // to leave the comment under the reel. Null unless DM triage is sending and

@@ -137,6 +137,9 @@ const {
   mockMarkBotActivity,
   mockMarkOffered,
   mockReleaseResend,
+  mockMarkTextPrompt,
+  mockGetTextPrompt,
+  mockClearTextPrompt,
   mockFindKeywordCampaign,
   mockAskToComment,
 } = vi.hoisted(() => ({
@@ -147,6 +150,9 @@ const {
   mockMarkBotActivity: vi.fn(),
   mockMarkOffered: vi.fn(),
   mockReleaseResend: vi.fn(),
+  mockMarkTextPrompt: vi.fn(),
+  mockGetTextPrompt: vi.fn(),
+  mockClearTextPrompt: vi.fn(),
   mockFindKeywordCampaign: vi.fn(
     async () =>
       null as {
@@ -173,6 +179,9 @@ vi.mock("@/lib/triage/state", () => ({
   markBotActivity: mockMarkBotActivity,
   markOffered: mockMarkOffered,
   releaseResend: mockReleaseResend,
+  markTextPrompt: mockMarkTextPrompt,
+  getTextPrompt: mockGetTextPrompt,
+  clearTextPrompt: mockClearTextPrompt,
 }));
 
 import { createDMWorker } from "../lib/queue/dm-worker";
@@ -257,6 +266,9 @@ function createMockPostbackJob(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockMarkTextPrompt.mockResolvedValue(undefined);
+  mockGetTextPrompt.mockResolvedValue(null);
+  mockClearTextPrompt.mockResolvedValue(undefined);
 
   mockPrisma.automation.findMany.mockResolvedValue([mockAutomation]);
   mockPrisma.automation.findFirst.mockResolvedValue(null);
@@ -646,18 +658,19 @@ describe("DM Worker — Full Pipeline", () => {
     const processor = getProcessor();
     await processor(createMockJob());
 
-    // The follow prompt goes out with a `followcheck:` postback button; the
-    // link is NOT delivered yet.
-    expect(mockSendPrivateReplyWithButton).toHaveBeenCalledWith(
+    // The follow prompt goes out as words: Instagram refuses a button to
+    // someone who does not follow. The link is NOT delivered yet.
+    expect(mockSendPrivateReply).toHaveBeenCalledTimes(1);
+    expect(mockSendPrivateReply).toHaveBeenCalledWith(
       "decrypted_token",
       "ig_456",
       "comment_555",
-      "Follow me first commenter_user, then tap 👇",
-      "I'm following ✅",
-      "followcheck:auto_789"
+      expect.stringContaining("Follow me first commenter_user, then tap 👇")
     );
+    expect(mockSendPrivateReply.mock.calls[0][3]).toContain("打「已追蹤」給我");
+    expect(mockSendPrivateReplyWithButton).not.toHaveBeenCalled();
     expect(mockSendPrivateReplyWithLinkButton).not.toHaveBeenCalled();
-    expect(mockSendPrivateReply).not.toHaveBeenCalled();
+    expect(mockMarkTextPrompt).toHaveBeenCalledWith("ig_456", "commenter_999", "auto_789");
   });
 
   it("should skip the prompt and send the link when the commenter already follows", async () => {
@@ -1307,15 +1320,10 @@ describe("DM Worker — DM keyword trigger", () => {
     const processor = getProcessor();
     await processor(createMockMessageJob());
 
-    expect(mockSendDirectMessageWithButton).toHaveBeenCalledWith(
-      "decrypted_token",
-      "ig_456",
-      "commenter_999",
-      expect.any(String),
-      "I'm following ✅",
-      "followcheck:auto_789"
-    );
-    expect(mockSendDirectMessage).not.toHaveBeenCalled();
+    expect(mockSendDirectMessage).toHaveBeenCalledTimes(1);
+    expect(mockSendDirectMessage.mock.calls[0][3]).toContain("打「已追蹤」給我");
+    expect(mockSendDirectMessageWithButton).not.toHaveBeenCalled();
+    expect(mockMarkTextPrompt).toHaveBeenCalledWith("ig_456", "commenter_999", "auto_789");
   });
 
   // First contact, so the gate is fail-closed like processComment: an
@@ -1329,8 +1337,9 @@ describe("DM Worker — DM keyword trigger", () => {
     const processor = getProcessor();
     await processor(createMockMessageJob());
 
-    expect(mockSendDirectMessageWithButton).toHaveBeenCalled();
-    expect(mockSendDirectMessage).not.toHaveBeenCalled();
+    expect(mockSendDirectMessage).toHaveBeenCalledTimes(1);
+    expect(mockSendDirectMessage.mock.calls[0][3]).toContain("打「已追蹤」給我");
+    expect(mockSendDirectMessageWithLinkButton).not.toHaveBeenCalled();
   });
 
   it("should skip and log when the workspace is over its monthly limit", async () => {
@@ -1596,29 +1605,27 @@ describe("DM Worker — a campaign re-sent because the link never came", () => {
     expect(mockSendDirectMessageWithButton).not.toHaveBeenCalled();
   });
 
-  it("sends the follow button, not the link, to someone who does not follow", async () => {
+  it("asks someone who does not follow to follow, in words, and sends no link", async () => {
     mockGetUserFollowStatus.mockResolvedValue(false);
     const processor = getProcessor();
     await processor(resend());
 
-    expect(mockSendDirectMessageWithButton).toHaveBeenCalledWith(
-      "decrypted_token",
-      "ig_456",
-      "commenter_999",
-      "追蹤後按下面的按鈕",
-      "我已經追蹤了",
-      "followcheck:auto_789"
+    expect(mockSendDirectMessage).toHaveBeenCalledTimes(1);
+    expect(mockSendDirectMessage.mock.calls[0][3]).toBe(
+      "麻煩你先追蹤我～追蹤好了打「已追蹤」給我 我就把連結傳給你"
     );
-    expect(mockSendDirectMessage).not.toHaveBeenCalled();
+    expect(mockSendDirectMessageWithButton).not.toHaveBeenCalled();
+    expect(mockMarkTextPrompt).toHaveBeenCalledWith("ig_456", "commenter_999", "auto_789");
   });
 
-  it("sends the follow button when it cannot tell whether they follow", async () => {
+  it("asks in words too when it cannot tell whether they follow", async () => {
     mockGetUserFollowStatus.mockResolvedValue(null);
     const processor = getProcessor();
     await processor(resend());
 
-    expect(mockSendDirectMessageWithButton).toHaveBeenCalledTimes(1);
-    expect(mockSendDirectMessage).not.toHaveBeenCalled();
+    expect(mockSendDirectMessageWithButton).not.toHaveBeenCalled();
+    expect(mockSendDirectMessage).toHaveBeenCalledTimes(1);
+    expect(mockSendDirectMessage.mock.calls[0][3]).toContain("打「已追蹤」給我");
   });
 
   it("still gives a real button tap the benefit of the doubt", async () => {
@@ -1756,5 +1763,132 @@ describe("DM Worker — a campaign re-sent because the link never came", () => {
       await expect(processor(resend({ plainText: true }))).resolves.toBeUndefined();
       errorSpy.mockRestore();
     });
+  });
+});
+
+// Since 2026-12-26 Instagram refuses this account's button messages to people
+// who do not follow it, and typing "已追蹤" is what a tap was.
+describe("DM Worker — a typed answer to a follow prompt sent as words", () => {
+  const typed = (messageText: string, more: Record<string, unknown> = {}) => ({
+    name: "process-message",
+    data: {
+      instagramAccountId: "ig_456",
+      messageId: "mid.A:b/1=",
+      messageText,
+      senderId: "commenter_999",
+      ...more,
+    },
+    id: "message_job_typed",
+    attemptsMade: 0,
+  });
+  const queued = () => mockQueueAdd.mock.calls.filter(([name]) => name === "process-postback");
+  const lastDm = (status: string | null) =>
+    mockPrisma.dmLog.findFirst.mockResolvedValue(
+      status ? { status, automationId: "auto_789" } : null
+    );
+
+  beforeEach(() => {
+    // No campaign answers DMs by itself.
+    mockPrisma.automation.findMany.mockResolvedValue([]);
+    mockPrisma.automation.findFirst.mockResolvedValue({ id: "auto_789", keywords: ["Google"] });
+    mockFindKeywordCampaign.mockResolvedValue(null);
+    mockClaimTriage.mockResolvedValue(null);
+    mockQueueAdd.mockResolvedValue({});
+    lastDm("SENT");
+  });
+
+  it.each(["已追蹤", "我已經追蹤了", "已追蹤 謝謝", "followed"])(
+    "sends the link after the follow check: %s",
+    async (text) => {
+      mockGetTextPrompt.mockResolvedValue("auto_789");
+      await getProcessor()(typed(text));
+
+      expect(queued()).toHaveLength(1);
+      expect(queued()[0][1]).toEqual({
+        instagramAccountId: "ig_456",
+        userId: "commenter_999",
+        payload: "followcheck:auto_789",
+        plainText: true,
+      });
+      // BullMQ refuses a ":" in a job id.
+      expect(queued()[0][2]).toEqual({ jobId: "typed_midAb1" });
+      expect(mockClaimTriage).not.toHaveBeenCalled();
+      expect(mockRunTriage).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(["好的", "google"])(
+    "takes a bare ok or the keyword as an answer, for a confirmed follower only: %s",
+    async (text) => {
+      mockGetTextPrompt.mockResolvedValue("auto_789");
+      await getProcessor()(typed(text));
+      expect(queued()).toHaveLength(1);
+      expect(queued()[0][1]).toMatchObject({ strictFollow: true, plainText: true });
+    }
+  );
+
+  it.each(["這個要付費嗎", "沒收到連結", "已追蹤？", "謝謝"])(
+    "leaves everything else to triage: %s",
+    async (text) => {
+      mockGetTextPrompt.mockResolvedValue("auto_789");
+      await getProcessor()(typed(text));
+      expect(queued()).toHaveLength(0);
+      expect(mockClaimTriage.mock.calls.length + mockRunTriage.mock.calls.length).toBe(1);
+    }
+  );
+
+  it.each(["已追蹤", "Google"])(
+    "answers someone whose message never arrived the same way: %s",
+    async (text) => {
+      lastDm("FAILED");
+      await getProcessor()(typed(text));
+      expect(queued()).toHaveLength(1);
+      expect(queued()[0][1]).toMatchObject({ payload: "followcheck:auto_789" });
+    }
+  );
+
+  it.each([
+    ["已追蹤", "SENT"],
+    ["已追蹤", null],
+    ["好的", "FAILED"],
+  ])("does nothing of its own when nobody is waiting: %s after %s", async (text, status) => {
+    lastDm(status);
+    await getProcessor()(typed(text));
+    expect(queued()).toHaveLength(0);
+    expect(mockClaimTriage.mock.calls.length + mockRunTriage.mock.calls.length).toBe(1);
+  });
+
+  it("goes on to triage when it cannot tell", async () => {
+    mockGetTextPrompt.mockRejectedValue(new Error("redis down"));
+    await getProcessor()(typed("已追蹤"));
+    expect(queued()).toHaveLength(0);
+    expect(mockClaimTriage.mock.calls.length + mockRunTriage.mock.calls.length).toBe(1);
+  });
+
+  it("still counts the prompt as sent when it cannot be remembered", async () => {
+    mockGetUserFollowStatus.mockResolvedValue(null);
+    mockPrisma.automation.findMany.mockResolvedValue([{ ...mockAutomation, requireFollow: true }]);
+    mockPrisma.dmLog.findFirst.mockResolvedValue(null);
+    mockMarkTextPrompt.mockRejectedValue(new Error("redis down"));
+    await getProcessor()(createMockJob());
+    expect(mockSendPrivateReply).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.dmLog.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: "SENT" }) })
+    );
+  });
+
+  it("is forgotten once the link has gone out", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValue({ ...mockAutomation, requireFollow: true });
+    mockGetUserFollowStatus.mockResolvedValue(true);
+    await getProcessor()(
+      createMockPostbackJob({
+        instagramAccountId: "ig_456",
+        userId: "commenter_999",
+        payload: "followcheck:auto_789",
+        plainText: true,
+      })
+    );
+    expect(mockSendDirectMessage).toHaveBeenCalledTimes(1);
+    expect(mockClearTextPrompt).toHaveBeenCalledWith("ig_456", "commenter_999");
   });
 });

@@ -387,6 +387,17 @@ describe("runTriage", () => {
       expect(cutoff).toBeLessThanOrEqual(Date.now() - 14 * DAY_MS);
     });
 
+    // Instagram did not deliver the message their comment should have got.
+    it("answers someone whose campaign DM failed", async () => {
+      mockPrisma.dmLog.findMany.mockImplementation(async (args: { where: { status: string } }) =>
+        args.where.status === "FAILED" ? [PRIOR_LOG] : []
+      );
+      expect(await send("沒收到連結")).toMatchObject({ category: "missing_link" });
+      const where = mockPrisma.dmLog.findMany.mock.calls[1][0].where;
+      expect(where).toMatchObject({ commenterId: "user_1", status: "FAILED" });
+      expect(Date.now() - where.createdAt.gte.getTime()).toBeLessThan(14 * DAY_MS + 5000);
+    });
+
     it("lets the eligibility window be changed", async () => {
       vi.stubEnv("TRIAGE_ELIGIBLE_DAYS", "3");
       await runTriage(INPUT);

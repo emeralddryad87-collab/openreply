@@ -72,6 +72,26 @@ export const HANDOFF_REPLY = "好的 已經幫你轉給本人了～";
 // asked for it to be dropped (11-25). Anyone who asks whether an AI is
 // replying is still told yes, by the line above.
 
+/** The last clause of a follow prompt that has no button under it. */
+const TYPE_FOLLOWED = "追蹤好了打「已追蹤」給我，我馬上把連結傳給您。";
+
+/**
+ * A campaign's follow prompt, for a message without its button. Since
+ * 2026-12-26 Instagram refuses this account's button messages to anyone who
+ * does not follow it, so the prompt goes out as words, and typing the word
+ * back is what a tap was. The part that points at the button is replaced;
+ * the rest stays the way the owner wrote it.
+ */
+export function followPromptAsText(prompt: string | null | undefined): string {
+  const text = (prompt ?? "").trim();
+  if (!text) return CANNED_REPLIES.follow_first;
+  const withoutButton = text.replace(/追蹤後(?:請)?(?:點|按)(?:下方|下面)[\s\S]*$/, TYPE_FOLLOWED);
+  return withoutButton !== text ? withoutButton : `${text}\n\n${CANNED_REPLIES.follow_first}`;
+}
+
+/** How long a follow prompt sent as words waits for its answer. */
+export const TEXT_PROMPT_SECONDS = 7 * 24 * 60 * 60;
+
 /** How long "do you want the owner?" stays open for a yes or a no. */
 export const ASKED_HUMAN_SECONDS = 12 * 60 * 60;
 

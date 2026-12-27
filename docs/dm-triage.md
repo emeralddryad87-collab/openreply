@@ -109,6 +109,18 @@ not what the owner typed by hand, which this app never sees). That is what lets
 it read "the 600 one" as the rest of a question about plans, and what keeps a
 sign-off from closing a question nobody answered.
 
+Follow prompts go out as words, with no button (2026-12-27). Since 2026-12-26
+Instagram refuses this account's button messages to people who do not follow
+it: "Service temporarily unavailable", code 2 / 1545133. The refusal still uses
+up the comment's only private reply, so the person finds an empty thread, and
+every later try answers "invalid for a private reply" (100 / 2534025). The
+prompt therefore asks them to type 已追蹤 (`followPromptAsText`). That answer,
+the campaign's keyword typed again, or a bare "ok" is taken as the tap: the
+worker checks the follow and sends the link as text, without telling the owner
+(`answerTextPrompt` in `lib/queue/dm-worker.ts`). Someone whose message never
+arrived can type the same words, and counts as a campaign contact for
+everything else they write.
+
 Two rules about sign-off lines follow from the same idea and need no model:
 
 - While a question of the same person is still waiting for the owner (handed
