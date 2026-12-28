@@ -190,3 +190,16 @@ describe("the links it lets a reply carry", () => {
     );
   });
 });
+
+describe("「這個」「這四個外掛」 with no tutorial named (2026-12-28)", () => {
+  it("is read as a page the person holds, by both sets of rules", () => {
+    const sorting = buildMessages("q", [{ title: "t", content: "c" }])[0].content;
+    const replying = buildReplyMessages({ message: "q", reason: null, pages: [], history: [] })[0]
+      .content;
+
+    expect(sorting).toContain("分不出來就當成頁面 1");
+    expect(sorting).toContain("不要因為不知道他說的是哪一支就分到");
+    expect(replying).toContain("不要反問是哪一支影片、哪一支教學");
+    expect(replying).toContain("草稿也不要寫成這種反問");
+  });
+});

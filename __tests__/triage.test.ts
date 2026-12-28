@@ -5194,3 +5194,80 @@ describe("runTriage — a link that will not open, however it is said, gets the 
     );
   });
 });
+
+describe("runTriage — the page someone asks about may be further back than the last three (2026-12-28)", () => {
+  const log = (n: number) => ({
+    ...PRIOR_LOG,
+    automation: {
+      ...PRIOR_LOG.automation,
+      id: `auto_${n}`,
+      keywords: [],
+      trackedLinks: [{ destinationUrl: `https://example.com/p${n}` }],
+    },
+  });
+  const page = (n: number) => ({
+    key: `P${n}`,
+    title: `第 ${n} 頁`,
+    content: "…",
+    url: `https://example.com/p${n}`,
+    keywords: [],
+  });
+  const LOGS = [1, 2, 3, 4, 5].map(log);
+  const pagesRead = () => mockAnswerFromPages.mock.calls[0][1].map((p: { title: string }) => p.title);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setMode("full");
+    alreadySent();
+    mockPrisma.triageLog.create.mockResolvedValue({ id: "log_1", createdAt: CLAIMED_AT });
+    mockPrisma.triageLog.update.mockResolvedValue({});
+    mockPrisma.triageLog.findMany.mockResolvedValue([]);
+    mockPrisma.triagePage.findFirst.mockResolvedValue(null);
+    // Handed back out of order: what is read first is decided by the campaign.
+    mockPrisma.triagePage.findMany.mockResolvedValue([5, 3, 1, 4, 2].map(page));
+    mockAnswerFromPages.mockResolvedValue({ category: "other", answer: null, reason: "x" });
+    mockWriteReply.mockResolvedValue(null);
+  });
+
+  it("reads the four newest pages of someone sent more than three campaigns", async () => {
+    mockPrisma.dmLog.findMany.mockImplementation(async ({ take }: { take: number }) =>
+      take === 3 ? LOGS.slice(0, 3) : LOGS
+    );
+
+    await send("這四個外掛要付費嗎");
+
+    expect(pagesRead()).toEqual(["第 1 頁", "第 2 頁", "第 3 頁", "第 4 頁"]);
+    const further = mockPrisma.dmLog.findMany.mock.calls.find(([args]) => args.take !== 3)?.[0];
+    expect(further.where).toMatchObject({ commenterId: "user_1", status: "SENT" });
+    expect(further.orderBy).toEqual({ dmSentAt: "desc" });
+  });
+
+  it("looks no further for someone sent a campaign or two", async () => {
+    mockPrisma.dmLog.findMany.mockResolvedValue(LOGS.slice(0, 2));
+    mockPrisma.triagePage.findMany.mockResolvedValue([2, 1].map(page));
+
+    await send("這個要付費嗎");
+
+    expect(pagesRead()).toEqual(["第 1 頁", "第 2 頁"]);
+    expect(mockPrisma.dmLog.findMany.mock.calls.every(([args]) => args.take === 3)).toBe(true);
+  });
+
+  it("keeps to the two newest when there is nothing further back", async () => {
+    mockPrisma.dmLog.findMany.mockResolvedValue(LOGS.slice(0, 3));
+
+    await send("這個要付費嗎");
+
+    expect(pagesRead()).toEqual(["第 1 頁", "第 2 頁"]);
+  });
+
+  it("handles the message all the same when it cannot look further back", async () => {
+    mockPrisma.dmLog.findMany.mockImplementation(async ({ take }: { take: number }) => {
+      if (take !== 3) throw new Error("db down");
+      return LOGS.slice(0, 3);
+    });
+
+    await send("這個要付費嗎");
+
+    expect(pagesRead()).toEqual(["第 1 頁", "第 2 頁"]);
+  });
+});

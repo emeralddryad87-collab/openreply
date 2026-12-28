@@ -147,6 +147,15 @@ seconds apart, five at most, with one follow-up question for the lot; a
 chained send says nothing to someone who turns out not to follow. A tap by
 someone who waits for nothing sends the button's own campaign, as before.
 
+"These four plugins", with no tutorial named, is a page the person holds
+(2026-12-28). The models are told to read it as one of the pages they were
+sent (the one whose title fits, else the newest) and not to ask which video is
+meant. For that the pages have to be there: someone sent more than three
+campaigns has the four newest pages read, from up to twelve messages back
+(`loadPageSources`), where it used to be the two newest of the last three.
+A campaign whose page was never filed (`scripts/triage-sync-pages.ts`) still
+leaves the model with nothing to read: file the page when the campaign starts.
+
 Two rules about sign-off lines follow from the same idea and need no model:
 
 - While a question of the same person is still waiting for the owner (handed

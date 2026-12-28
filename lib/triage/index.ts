@@ -1007,7 +1007,10 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
 
   // The pages this sender was sent, looked up at most once per message.
   let pagesLookup: ReturnType<typeof findPagesForSender> | null = null;
-  const loadPages = () => (pagesLookup ??= findPagesForSender(account.id, priorLogs));
+  const loadPages = () =>
+    (pagesLookup ??= loadPageSources(account.id, senderId, priorLogs).then((sources) =>
+      findPagesForSender(account.id, sources)
+    ));
 
   // What this app saw of the conversation today, oldest first: their
   // messages, and what actually went out in reply. Looked up at most once.
@@ -2237,6 +2240,49 @@ type PageSource = {
   };
 };
 
+// `priorLogs` holds the last three messages sent to someone; the pages they
+// may be asking about go further back than that.
+const PRIOR_LOG_LIMIT = 3;
+const PAGE_SOURCE_LIMIT = 12;
+const PAGES_PER_SENDER = 4;
+
+/**
+ * The campaigns whose pages this sender holds, newest first. Someone who
+ * commented under four posts in one evening and asks next day whether "these
+ * four plugins" cost anything means a page they were sent, and it was not
+ * one of the last three (12-28): the answer was on a page nobody looked at,
+ * and they were asked which video they meant. Only looked up for someone who
+ * was sent that many; never allowed to keep a message from being handled.
+ */
+async function loadPageSources(
+  accountId: string,
+  senderId: string,
+  priorLogs: PageSource[]
+): Promise<PageSource[]> {
+  if (priorLogs.length < PRIOR_LOG_LIMIT) return priorLogs;
+  try {
+    const more = await prisma.dmLog.findMany({
+      where: {
+        instagramAccountId: accountId,
+        commenterId: senderId,
+        status: "SENT",
+        dmSentAt: { gte: new Date(Date.now() - getEligibleDays() * DAY_MS) },
+      },
+      orderBy: { dmSentAt: "desc" },
+      take: PAGE_SOURCE_LIMIT,
+      select: {
+        automation: {
+          select: { keywords: true, trackedLinks: { select: { destinationUrl: true } } },
+        },
+      },
+    });
+    return Array.isArray(more) && more.length > priorLogs.length ? more : priorLogs;
+  } catch (error) {
+    console.error("[Triage] Could not look further back for pages:", error);
+    return priorLogs;
+  }
+}
+
 /**
  * The pages this sender was most likely sent, newest campaign first. A page
  * is matched by its URL (the campaign's tracked link) and, failing that, by
@@ -2261,7 +2307,7 @@ export async function findPagesForSender(accountId: string, priorLogs: PageSourc
         { keywords: { hasSome: [...keywords] } },
       ],
     },
-    take: 12,
+    take: 24,
     select: { key: true, title: true, content: true, url: true, keywords: true },
   });
 
@@ -2276,5 +2322,8 @@ export async function findPagesForSender(accountId: string, priorLogs: PageSourc
     }
     return priorLogs.length * 2;
   };
-  return candidates.sort((x, y) => rank(x) - rank(y)).slice(0, 2);
+  // The two newest, as ever, for someone sent a campaign or two; up to four
+  // for someone sent many.
+  const limit = priorLogs.length > PRIOR_LOG_LIMIT ? PAGES_PER_SENDER : 2;
+  return candidates.sort((x, y) => rank(x) - rank(y)).slice(0, limit);
 }
