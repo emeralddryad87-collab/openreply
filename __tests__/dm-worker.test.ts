@@ -1874,8 +1874,8 @@ describe("DM Worker — a typed answer to a follow prompt sent as words", () => 
     }
   );
 
-  it.each(["好的", "google"])(
-    "takes a bare ok or the keyword as an answer, for a confirmed follower only: %s",
+  it.each(["好的", "google", "Done", "有", "好了", "謝謝", "👍"])(
+    "takes a bare ok, the keyword or a short reply as an answer, for a confirmed follower only: %s",
     async (text) => {
       mockGetTextPrompt.mockResolvedValue("auto_789");
       await getProcessor()(typed(text));
@@ -1884,13 +1884,21 @@ describe("DM Worker — a typed answer to a follow prompt sent as words", () => 
     }
   );
 
-  it.each(["這個要付費嗎", "沒收到連結", "已追蹤？", "謝謝"])(
+  it.each(["這個要付費嗎", "沒收到連結", "已追蹤？", "連結呢", "不想追蹤", "我想知道這個要怎麼裝在我的電腦上面"])(
     "leaves everything else to triage: %s",
     async (text) => {
       mockGetTextPrompt.mockResolvedValue("auto_789");
       await getProcessor()(typed(text));
       expect(queued()).toHaveLength(0);
       expect(mockClaimTriage.mock.calls.length + mockRunTriage.mock.calls.length).toBe(1);
+    }
+  );
+
+  it.each(["Done", "有", "謝謝"])(
+    "does not take a short reply as an answer from someone who was sent no prompt: %s",
+    async (text) => {
+      await getProcessor()(typed(text));
+      expect(queued()).toHaveLength(0);
     }
   );
 

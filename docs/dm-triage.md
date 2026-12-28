@@ -115,7 +115,8 @@ it: "Service temporarily unavailable", code 2 / 1545133. The refusal still uses
 up the comment's only private reply, so the person finds an empty thread, and
 every later try answers "invalid for a private reply" (100 / 2534025). The
 prompt therefore asks them to type 已追蹤 (`followPromptAsText`). That answer,
-the campaign's keyword typed again, or a bare "ok" is taken as the tap: the
+the campaign's keyword typed again, a bare "ok", or any short reply that asks
+nothing and denies nothing ("Done", "有": 2026-12-28) is taken as the tap: the
 worker checks the follow and sends the link as text, without telling the owner
 (`answerTextPrompt` in `lib/queue/dm-worker.ts`). Someone whose message never
 arrived can type the same words, and counts as a campaign contact for

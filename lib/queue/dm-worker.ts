@@ -171,6 +171,16 @@ const ANY_REPLY = "any:";
 const campaignOf = (mark: string) =>
   mark.startsWith(ANY_REPLY) ? mark.slice(ANY_REPLY.length) : mark;
 
+// Asked to follow and to say so, people say so in their own words: "Done",
+// "有", "好了", a thumbs-up (12-28: two of them were wished a good day and
+// sent no link). From someone who was sent the prompt, a short reply that
+// asks nothing and denies nothing is that answer; the follow check decides.
+const SAYS_SO_MAX = 12;
+const ASKS_OR_DENIES =
+  /[?？]|嗎|吗|呢|怎|如何|什麼|什么|甚麼|哪|為何|為什麼|为什么|沒|没|不|無法|无法|why|how|what|where|which|can't|cannot/i;
+const saysSo = (typed: string) =>
+  typed.length > 0 && typed.length <= SAYS_SO_MAX && !ASKS_OR_DENIES.test(typed);
+
 // After the campaign a tap or an "已追蹤" answered, the others the person is
 // still waiting for go out too, a few seconds apart and never more than this.
 const CHAIN_MAX = 5;
@@ -1193,7 +1203,7 @@ async function answerTextPrompt(input: {
     const answers =
       anyReply ||
       kind === "followed" ||
-      (prompted && kind === "ack") ||
+      (prompted && (kind === "ack" || saysSo(typed))) ||
       automation.keywords.some((keyword) => keyword.trim().toLowerCase() === typed);
     if (!answers) return false;
 
