@@ -157,6 +157,16 @@ campaigns has the four newest pages read, from up to twelve messages back
 A campaign whose page was never filed (`scripts/triage-sync-pages.ts`) still
 leaves the model with nothing to read: file the page when the campaign starts.
 
+A link written out in words can be refused where the card is not
+(2026-12-28). Eleven links sent as words within three minutes, on top of the
+usual traffic, were followed by "we limit how often you can post, comment or
+do other things" (368) on every later link sent as words; the same links on a
+button card, follow prompts and plain replies went on being delivered. The
+worker notes such an answer for twelve hours (`markTextLinkLimited`), tells
+the owner once, and sends the card in that time, also where words were asked
+for; a refused card is then not retried as words. Sending by hand: one message
+every two minutes at most, counting the follow-ups those messages bring.
+
 Two rules about sign-off lines follow from the same idea and need no model:
 
 - While a question of the same person is still waiting for the owner (handed

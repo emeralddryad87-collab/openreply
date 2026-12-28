@@ -146,6 +146,8 @@ const {
   mockDropWaiting,
   mockGetRedirect,
   mockMarkRedirect,
+  mockIsTextLinkLimited,
+  mockMarkTextLinkLimited,
   mockSendCommentReply,
   mockSendOwnerAlert,
   mockClaimRescue,
@@ -170,6 +172,8 @@ const {
   mockDropWaiting: vi.fn(),
   mockGetRedirect: vi.fn(),
   mockMarkRedirect: vi.fn(),
+  mockIsTextLinkLimited: vi.fn(),
+  mockMarkTextLinkLimited: vi.fn(),
   mockSendCommentReply: vi.fn(),
   mockSendOwnerAlert: vi.fn(),
   mockClaimRescue: vi.fn(),
@@ -210,6 +214,8 @@ vi.mock("@/lib/triage/state", () => ({
   dropWaiting: mockDropWaiting,
   getRedirect: mockGetRedirect,
   markRedirect: mockMarkRedirect,
+  isTextLinkLimited: mockIsTextLinkLimited,
+  markTextLinkLimited: mockMarkTextLinkLimited,
   claimRescue: mockClaimRescue,
   stopRescue: mockStopRescue,
   isRescueStopped: mockIsRescueStopped,
@@ -326,6 +332,10 @@ beforeEach(() => {
   mockGetRedirect.mockResolvedValue(null);
   mockMarkRedirect.mockReset();
   mockMarkRedirect.mockResolvedValue(undefined);
+  mockIsTextLinkLimited.mockReset();
+  mockIsTextLinkLimited.mockResolvedValue(false);
+  mockMarkTextLinkLimited.mockReset();
+  mockMarkTextLinkLimited.mockResolvedValue(true);
 
   mockPrisma.automation.findMany.mockResolvedValue([mockAutomation]);
   mockPrisma.automation.findFirst.mockResolvedValue(null);
@@ -1773,6 +1783,81 @@ describe("DM Worker — a campaign re-sent because the link never came", () => {
 
       expect(mockSendDirectMessageWithLinkButton).toHaveBeenCalledTimes(1);
       expect(mockSendDirectMessage).not.toHaveBeenCalled();
+    });
+
+    // 2026-12-28: after a burst of links written out, Instagram answered each
+    // one "we limit how often you can post" (368) and took the card all along.
+    describe("while Instagram refuses links written out", () => {
+      const tooOften = async () => {
+        const { RateLimitError } = await import("@/lib/meta/client");
+        return new RateLimitError("We limit how often you can post, comment or do other things");
+      };
+
+      it("sends the card, and does not try the words", async () => {
+        mockGetUserFollowStatus.mockResolvedValue(true);
+        mockIsTextLinkLimited.mockResolvedValue(true);
+        const processor = getProcessor();
+        await processor(resend({ plainText: true }));
+
+        expect(mockSendDirectMessageWithLinkButton).toHaveBeenCalledTimes(1);
+        expect(mockSendDirectMessage).not.toHaveBeenCalled();
+        expect(mockMarkTextLinkLimited).not.toHaveBeenCalled();
+      });
+
+      it("falls back to the card on the first refusal, and tells the owner", async () => {
+        mockGetUserFollowStatus.mockResolvedValue(true);
+        mockSendDirectMessage.mockRejectedValueOnce(await tooOften());
+        const processor = getProcessor();
+        await processor(resend({ plainText: true }));
+
+        expect(mockSendDirectMessage).toHaveBeenCalledTimes(1);
+        expect(mockSendDirectMessageWithLinkButton).toHaveBeenCalledTimes(1);
+        expect(mockMarkTextLinkLimited).toHaveBeenCalledWith("ig_456");
+        expect(mockSendOwnerAlert).toHaveBeenCalledTimes(1);
+      });
+
+      it("tells the owner once, not on every refusal", async () => {
+        mockGetUserFollowStatus.mockResolvedValue(true);
+        mockMarkTextLinkLimited.mockResolvedValue(false);
+        mockSendDirectMessage.mockRejectedValueOnce(await tooOften());
+        const processor = getProcessor();
+        await processor(resend({ plainText: true }));
+
+        expect(mockSendDirectMessageWithLinkButton).toHaveBeenCalledTimes(1);
+        expect(mockSendOwnerAlert).not.toHaveBeenCalled();
+      });
+
+      it("does not turn to words when the card is refused too", async () => {
+        mockGetUserFollowStatus.mockResolvedValue(true);
+        mockIsTextLinkLimited.mockResolvedValue(true);
+        mockSendDirectMessageWithLinkButton.mockRejectedValueOnce(
+          new Error("Service temporarily unavailable")
+        );
+        const processor = getProcessor();
+        await processor(resend({ plainText: true })).catch(() => undefined);
+
+        expect(mockSendDirectMessageWithLinkButton).toHaveBeenCalledTimes(1);
+        expect(mockSendDirectMessage).not.toHaveBeenCalled();
+      });
+
+      it("sends the link in words as before when any other error stops them", async () => {
+        mockGetUserFollowStatus.mockResolvedValue(true);
+        mockSendDirectMessage.mockRejectedValueOnce(new Error("outside of allowed window"));
+        const processor = getProcessor();
+        await processor(resend({ plainText: true })).catch(() => undefined);
+
+        expect(mockSendDirectMessageWithLinkButton).not.toHaveBeenCalled();
+        expect(mockMarkTextLinkLimited).not.toHaveBeenCalled();
+      });
+
+      it("a reading that fails does not hold up the link", async () => {
+        mockGetUserFollowStatus.mockResolvedValue(true);
+        mockIsTextLinkLimited.mockRejectedValue(new Error("redis down"));
+        const processor = getProcessor();
+        await processor(resend({ plainText: true }));
+
+        expect(mockSendDirectMessage).toHaveBeenCalledTimes(1);
+      });
     });
 
     it.each([false, null])(

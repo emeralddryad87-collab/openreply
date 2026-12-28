@@ -59,8 +59,10 @@ import {
   listWaiting,
   markRedirect,
   isRescueStopped,
+  isTextLinkLimited,
   markBotActivity,
   markOffered,
+  markTextLinkLimited,
   markTextPrompt,
   releaseResend,
   stopRescue,
@@ -194,6 +196,28 @@ type RevealAutomation = {
   instagramAccount: { instagramId: string };
 };
 
+// Whether Instagram is refusing links written out in words just now (see
+// markTextLinkLimited). A hiccup reading that must not hold up a link.
+async function wordsRefused(accountId: string): Promise<boolean> {
+  try {
+    return await isTextLinkLimited(accountId);
+  } catch {
+    return false;
+  }
+}
+
+async function noteWordsRefused(accountId: string): Promise<void> {
+  try {
+    if (await markTextLinkLimited(accountId)) {
+      await sendOwnerAlert(
+        "Instagram 剛剛拒絕了一則「網址直接寫在文字裡」的私訊（操作太頻繁）。接下來 12 小時連結改用按鈕卡片傳，粉絲照樣收得到。這段時間不要大量補傳訊息。"
+      );
+    }
+  } catch (error) {
+    console.error("[DM Worker] Could not note a refused text link:", formatError(error));
+  }
+}
+
 /**
  * Deliver a campaign's reveal message as a direct message. Shared by the
  * button-tap (postback) path and the DM keyword-trigger path — both already
@@ -230,19 +254,30 @@ async function sendRevealDirectMessage(
   // Words only, when asked for: Instagram on a computer does not show a
   // button template, so someone who cannot open their link there is sent it
   // as text, which opens anywhere.
-  if (plainText) {
-    await sendDirectMessage(
-      accessToken,
-      automation.instagramAccount.instagramId,
-      userId,
-      buildInlineLinkFallback(
-        automation.dmMessage,
-        commenterName,
-        automation.trackedLinks,
-        bodyText
-      )
-    );
-    return;
+  // Not while Instagram is refusing links written out (2026-12-28: after a
+  // burst of them each one was answered "we limit how often you can post",
+  // 368, and the card went through all along). Then the card it is.
+  const accountId = automation.instagramAccount.instagramId;
+  let noWords = await wordsRefused(accountId);
+  if (plainText && !noWords) {
+    try {
+      await sendDirectMessage(
+        accessToken,
+        accountId,
+        userId,
+        buildInlineLinkFallback(
+          automation.dmMessage,
+          commenterName,
+          automation.trackedLinks,
+          bodyText
+        )
+      );
+      return;
+    } catch (error) {
+      if (!(error instanceof RateLimitError)) throw error;
+      noWords = true;
+      await noteWordsRefused(accountId);
+    }
   }
 
   // Try button template first; if Meta rejects it, fall back to inline links.
@@ -263,6 +298,8 @@ async function sendRevealDirectMessage(
     // A closed messaging window rejects the text retry too, so don't let it
     // overwrite the original error with a misleading one.
     if (!isTemplateRejection(buttonError)) throw buttonError;
+    // Words would be refused as well, and each refusal counts against the account.
+    if (noWords) throw buttonError;
 
     console.log(
       `[DM Worker] Button template rejected in ${context}, falling back to inline link:`,
@@ -271,7 +308,7 @@ async function sendRevealDirectMessage(
     try {
       await sendDirectMessage(
         accessToken,
-        automation.instagramAccount.instagramId,
+        accountId,
         userId,
         buildInlineLinkFallback(
           automation.dmMessage,
@@ -280,7 +317,8 @@ async function sendRevealDirectMessage(
           bodyText
         )
       );
-    } catch {
+    } catch (textError) {
+      if (textError instanceof RateLimitError) await noteWordsRefused(accountId);
       throw buttonError;
     }
   }

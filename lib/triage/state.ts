@@ -348,6 +348,26 @@ export async function getRedirect(
   return getRedisConnection().get(redirectKey(accountId, userId, tapped));
 }
 
+// 2026-12-28: after a burst of links written out in words, Instagram answered
+// every such message "we limit how often you can post" (368), and went on
+// taking the same links on a button card. For this long after such an answer,
+// links go out on the card.
+const TEXT_LINK_LIMIT_SECONDS = 12 * 60 * 60;
+const textLinkLimitKey = (accountId: string) => `triage:textlink:limited:${accountId}`;
+
+/** Notes the refusal. True when it is news: nothing was noted before. */
+export async function markTextLinkLimited(accountId: string): Promise<boolean> {
+  const redis = getRedisConnection();
+  const key = textLinkLimitKey(accountId);
+  const first = await redis.set(key, "1", "EX", TEXT_LINK_LIMIT_SECONDS, "NX");
+  if (first !== "OK") await redis.set(key, "1", "EX", TEXT_LINK_LIMIT_SECONDS);
+  return first === "OK";
+}
+
+export async function isTextLinkLimited(accountId: string): Promise<boolean> {
+  return (await getRedisConnection().get(textLinkLimitKey(accountId))) !== null;
+}
+
 const rescueDoneKey = (dmLogId: string) => `triage:rescue:done:${dmLogId}`;
 const rescueStopKey = (accountId: string) => `triage:rescue:stopped:${accountId}`;
 const rescueSkipKey = (accountId: string) => `triage:rescue:skips:${accountId}`;

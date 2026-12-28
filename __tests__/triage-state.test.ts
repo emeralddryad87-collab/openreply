@@ -47,6 +47,8 @@ import {
   addWaiting,
   dropWaiting,
   getRedirect,
+  isTextLinkLimited,
+  markTextLinkLimited,
   listWaiting,
   markRedirect,
   claimAiAlert,
@@ -491,6 +493,31 @@ describe("the links someone is still waiting for", () => {
     vi.useFakeTimers();
     vi.setSystemTime(Date.now() + 8 * 24 * 60 * 60 * 1000);
     expect(await listWaiting("ig_1", "user_1")).toEqual([]);
+    vi.useRealTimers();
+  });
+});
+
+describe("links written out that Instagram refuses", () => {
+  it("is noted for twelve hours, and is news only the first time", async () => {
+    expect(await isTextLinkLimited("ig_1")).toBe(false);
+    expect(await markTextLinkLimited("ig_1")).toBe(true);
+    expect(await markTextLinkLimited("ig_1")).toBe(false);
+    expect(await isTextLinkLimited("ig_1")).toBe(true);
+    expect(await isTextLinkLimited("ig_2")).toBe(false);
+
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.now() + 13 * 60 * 60 * 1000);
+    expect(await isTextLinkLimited("ig_1")).toBe(false);
+    vi.useRealTimers();
+  });
+
+  it("a later refusal keeps it noted for twelve hours more", async () => {
+    await markTextLinkLimited("ig_1");
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.now() + 11 * 60 * 60 * 1000);
+    await markTextLinkLimited("ig_1");
+    vi.setSystemTime(Date.now() + 11 * 60 * 60 * 1000);
+    expect(await isTextLinkLimited("ig_1")).toBe(true);
     vi.useRealTimers();
   });
 });
