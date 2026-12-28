@@ -141,6 +141,11 @@ const {
   mockMarkTextPrompt,
   mockGetTextPrompt,
   mockClearTextPrompt,
+  mockAddWaiting,
+  mockListWaiting,
+  mockDropWaiting,
+  mockGetRedirect,
+  mockMarkRedirect,
   mockSendCommentReply,
   mockSendOwnerAlert,
   mockClaimRescue,
@@ -160,6 +165,11 @@ const {
   mockMarkTextPrompt: vi.fn(),
   mockGetTextPrompt: vi.fn(),
   mockClearTextPrompt: vi.fn(),
+  mockAddWaiting: vi.fn(),
+  mockListWaiting: vi.fn(),
+  mockDropWaiting: vi.fn(),
+  mockGetRedirect: vi.fn(),
+  mockMarkRedirect: vi.fn(),
   mockSendCommentReply: vi.fn(),
   mockSendOwnerAlert: vi.fn(),
   mockClaimRescue: vi.fn(),
@@ -195,6 +205,11 @@ vi.mock("@/lib/triage/state", () => ({
   markTextPrompt: mockMarkTextPrompt,
   getTextPrompt: mockGetTextPrompt,
   clearTextPrompt: mockClearTextPrompt,
+  addWaiting: mockAddWaiting,
+  listWaiting: mockListWaiting,
+  dropWaiting: mockDropWaiting,
+  getRedirect: mockGetRedirect,
+  markRedirect: mockMarkRedirect,
   claimRescue: mockClaimRescue,
   stopRescue: mockStopRescue,
   isRescueStopped: mockIsRescueStopped,
@@ -301,6 +316,16 @@ beforeEach(() => {
   mockCountRescueSkip.mockResolvedValue(1);
   mockGetTextPrompt.mockReset();
   mockGetTextPrompt.mockResolvedValue(null);
+  mockAddWaiting.mockReset();
+  mockAddWaiting.mockResolvedValue(undefined);
+  mockListWaiting.mockReset();
+  mockListWaiting.mockResolvedValue([]);
+  mockDropWaiting.mockReset();
+  mockDropWaiting.mockResolvedValue(undefined);
+  mockGetRedirect.mockReset();
+  mockGetRedirect.mockResolvedValue(null);
+  mockMarkRedirect.mockReset();
+  mockMarkRedirect.mockResolvedValue(undefined);
 
   mockPrisma.automation.findMany.mockResolvedValue([mockAutomation]);
   mockPrisma.automation.findFirst.mockResolvedValue(null);
@@ -2054,5 +2079,270 @@ describe("DM Worker — a rescue reply under a comment whose message was refused
     mockIsRescueStopped.mockRejectedValue(new Error("redis down"));
     await expect(getProcessor()(rescue())).rejects.toThrow();
     expect(mockSendCommentReply).not.toHaveBeenCalled();
+  });
+});
+
+// 12-28: people who asked for one tutorial were sent another. The follow
+// prompt is words now, with no button under it, so the button they found to
+// press was the one of an older campaign, further up the chat.
+describe("DM Worker — what a tap or an 「已追蹤」 brings", () => {
+  const gated = (id: string) => ({
+    ...mockAutomation,
+    id,
+    requireFollow: true,
+    followPromptMessage: "追蹤後按下面的按鈕",
+    followPromptButtonLabel: "我已經追蹤了",
+    followUpEnabled: true,
+    followUpMessage: "還明白嗎",
+    followUpDelayMinutes: 15,
+    trackedLinks: [],
+  });
+  const postback = (data: Record<string, unknown> = {}) =>
+    createMockPostbackJob({
+      instagramAccountId: "ig_456",
+      userId: "commenter_999",
+      payload: "followcheck:auto_old",
+      ...data,
+    });
+  const sentFor = () =>
+    mockPrisma.dmLog.upsert.mock.calls.map(
+      ([args]) => args.where.automationId_commentId.automationId
+    );
+  const chained = () =>
+    mockQueueAdd.mock.calls.filter(
+      ([name, data]) => name === "process-postback" && data.chained === true
+    );
+
+  beforeEach(() => {
+    mockPrisma.automation.findFirst.mockImplementation(
+      async ({ where }: { where: { id: string } }) => gated(where.id)
+    );
+    mockPrisma.automation.findMany.mockImplementation(
+      async ({ where }: { where: { id?: { in: string[] } } }) =>
+        (where.id?.in ?? []).map((id) => ({ id }))
+    );
+    mockQueueAdd.mockResolvedValue({});
+    mockGetUserFollowStatus.mockResolvedValue(true);
+  });
+
+  it("answers the newer campaign when an older campaign's button is tapped", async () => {
+    mockGetTextPrompt.mockResolvedValue("auto_new");
+    mockListWaiting.mockResolvedValue(["auto_new"]);
+
+    await getProcessor()(postback());
+
+    expect(sentFor()).toEqual(["auto_new"]);
+    expect(mockMarkRedirect).toHaveBeenCalledWith("ig_456", "commenter_999", "auto_old", "auto_new");
+    expect(mockDropWaiting).toHaveBeenCalledWith("ig_456", "commenter_999", "auto_new");
+    expect(mockClearTextPrompt).toHaveBeenCalled();
+  });
+
+  it("answers it the same way when the prompt was a rescue reply's", async () => {
+    mockGetTextPrompt.mockResolvedValue("any:auto_new");
+
+    await getProcessor()(postback());
+
+    expect(sentFor()).toEqual(["auto_new"]);
+  });
+
+  it("sends the same thing again when the old button is tapped twice", async () => {
+    mockGetRedirect.mockResolvedValue("auto_new");
+
+    await getProcessor()(postback());
+
+    expect(mockGetRedirect).toHaveBeenCalledWith("ig_456", "commenter_999", "auto_old");
+    expect(sentFor()).toEqual(["auto_new"]);
+    expect(mockMarkRedirect).not.toHaveBeenCalled();
+  });
+
+  it("sends the button's own campaign to someone who waits for nothing", async () => {
+    await getProcessor()(postback());
+
+    expect(sentFor()).toEqual(["auto_old"]);
+    expect(mockMarkRedirect).not.toHaveBeenCalled();
+    expect(chained()).toHaveLength(0);
+  });
+
+  it("sends the button's own campaign when that is one they wait for, then the others", async () => {
+    mockGetTextPrompt.mockResolvedValue("auto_new");
+    mockListWaiting.mockResolvedValue(["auto_new", "auto_old"]);
+
+    await getProcessor()(postback());
+
+    expect(sentFor()).toEqual(["auto_old"]);
+    expect(mockMarkRedirect).not.toHaveBeenCalled();
+    // The prompt remembered is for the other campaign: it stands.
+    expect(mockClearTextPrompt).not.toHaveBeenCalled();
+    expect(chained().map(([, data]) => data.payload)).toEqual(["followcheck:auto_new"]);
+  });
+
+  it("leaves a campaign that is switched off out of it", async () => {
+    mockGetTextPrompt.mockResolvedValue("auto_off");
+    mockListWaiting.mockResolvedValue(["auto_off", "auto_new"]);
+    mockPrisma.automation.findMany.mockResolvedValue([{ id: "auto_new" }]);
+
+    await getProcessor()(postback());
+
+    expect(sentFor()).toEqual(["auto_new"]);
+  });
+
+  it("sends the tapped campaign when what is waited for cannot be read", async () => {
+    mockGetTextPrompt.mockRejectedValue(new Error("redis down"));
+
+    await getProcessor()(postback());
+
+    expect(sentFor()).toEqual(["auto_old"]);
+  });
+
+  it("follows the answered campaign with the others waited for, a few seconds apart", async () => {
+    mockGetTextPrompt.mockResolvedValue("auto_a");
+    mockListWaiting.mockResolvedValue(["auto_a", "auto_b", "auto_c"]);
+
+    await getProcessor()(postback({ payload: "followcheck:auto_a", plainText: true }));
+
+    expect(sentFor()).toEqual(["auto_a"]);
+    const rest = chained();
+    expect(rest.map(([, data]) => data)).toEqual([
+      { instagramAccountId: "ig_456", userId: "commenter_999", payload: "followcheck:auto_b", plainText: true, chained: true },
+      { instagramAccountId: "ig_456", userId: "commenter_999", payload: "followcheck:auto_c", plainText: true, chained: true },
+    ]);
+    expect(rest.map(([, , options]) => options.delay)).toEqual([4000, 8000]);
+    expect(rest[0][2].jobId).toMatch(/^chain_commenter_999_auto_b_\d+$/);
+  });
+
+  it.each([
+    ["nobody claimed to follow", { payload: "followcheck:auto_a", plainText: true, strictFollow: true }],
+    ["the link went out with no follow check", { payload: "reveal:auto_a", plainText: true }],
+  ])("checks the others strictly when %s", async (_label, data) => {
+    mockListWaiting.mockResolvedValue(["auto_b"]);
+
+    await getProcessor()(postback(data));
+
+    expect(chained().map(([, sent]) => sent.strictFollow)).toEqual([true]);
+  });
+
+  it("never sends more than five others", async () => {
+    mockListWaiting.mockResolvedValue(["auto_a", "b1", "b2", "b3", "b4", "b5", "b6", "b7"]);
+
+    await getProcessor()(postback({ payload: "followcheck:auto_a", plainText: true }));
+
+    expect(chained()).toHaveLength(5);
+  });
+
+  it("does not fail the send that went out when the others cannot be queued", async () => {
+    mockListWaiting.mockResolvedValue(["auto_a", "auto_b"]);
+    mockQueueAdd.mockImplementation(async (_name: string, data: { chained?: boolean }) => {
+      if (data.chained) throw new Error("queue down");
+      return {};
+    });
+
+    await expect(
+      getProcessor()(postback({ payload: "followcheck:auto_a", plainText: true }))
+    ).resolves.toBeUndefined();
+    expect(sentFor()).toEqual(["auto_a"]);
+  });
+
+  describe("one of the others", () => {
+    const other = (data: Record<string, unknown> = {}) =>
+      postback({ payload: "followcheck:auto_b", plainText: true, chained: true, ...data });
+
+    it("is sent, and starts nothing after it", async () => {
+      mockListWaiting.mockResolvedValue(["auto_b", "auto_c"]);
+
+      await getProcessor()(other());
+
+      expect(sentFor()).toEqual(["auto_b"]);
+      expect(mockDropWaiting).toHaveBeenCalledWith("ig_456", "commenter_999", "auto_b");
+      // No further sends, and no second follow-up question.
+      expect(mockQueueAdd).not.toHaveBeenCalled();
+    });
+
+    it("is dropped when it was delivered in the meantime", async () => {
+      mockListWaiting.mockResolvedValue(["auto_c"]);
+
+      await getProcessor()(other());
+
+      expect(mockPrisma.automation.findFirst).not.toHaveBeenCalled();
+      expect(mockSendDirectMessage).not.toHaveBeenCalled();
+    });
+
+    it("says nothing to someone who does not follow, and stays waited for", async () => {
+      mockListWaiting.mockResolvedValue(["auto_b"]);
+      mockGetUserFollowStatus.mockResolvedValue(false);
+
+      await getProcessor()(other());
+
+      expect(mockSendDirectMessage).not.toHaveBeenCalled();
+      expect(mockMarkTextPrompt).not.toHaveBeenCalled();
+      expect(mockDropWaiting).not.toHaveBeenCalled();
+    });
+  });
+
+  it("takes 「已追蹤」 for an older prompt once the last one is answered", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([]);
+    mockPrisma.automation.findFirst.mockResolvedValue({ id: "auto_b", keywords: [] });
+    mockFindKeywordCampaign.mockResolvedValue(null);
+    mockClaimTriage.mockResolvedValue(null);
+    mockListWaiting.mockResolvedValue(["auto_b"]);
+
+    await getProcessor()({
+      name: "process-message",
+      data: { instagramAccountId: "ig_456", messageId: "mid_7", messageText: "已追蹤", senderId: "commenter_999" },
+      id: "message_job_waiting",
+      attemptsMade: 0,
+    });
+
+    const queued = mockQueueAdd.mock.calls.filter(([name]) => name === "process-postback");
+    expect(queued.map(([, data]) => data.payload)).toEqual(["followcheck:auto_b"]);
+  });
+
+  describe("a follow prompt under a comment", () => {
+    const asksToFollow = () =>
+      mockPrisma.automation.findMany.mockResolvedValue([
+        { ...gated("auto_789"), followUpEnabled: false },
+      ]);
+
+    it("is something they wait for from the moment it is sent", async () => {
+      asksToFollow();
+      mockGetUserFollowStatus.mockResolvedValue(false);
+
+      await getProcessor()(createMockJob());
+
+      expect(mockAddWaiting).toHaveBeenCalledWith("ig_456", "commenter_999", "auto_789");
+    });
+
+    it("is still waited for when Instagram would not take it, on the last try", async () => {
+      asksToFollow();
+      mockGetUserFollowStatus.mockResolvedValue(false);
+      mockSendPrivateReply.mockRejectedValue(new Error("The comment is invalid for a private reply"));
+
+      await expect(
+        getProcessor()({ ...createMockJob(), attemptsMade: 1, opts: { attempts: 2 } } as never)
+      ).rejects.toThrow();
+
+      expect(mockAddWaiting).toHaveBeenCalledWith("ig_456", "commenter_999", "auto_789");
+    });
+
+    it("is not noted yet while another try is to come", async () => {
+      asksToFollow();
+      mockGetUserFollowStatus.mockResolvedValue(false);
+      mockSendPrivateReply.mockRejectedValue(new Error("The comment is invalid for a private reply"));
+
+      await expect(
+        getProcessor()({ ...createMockJob(), attemptsMade: 0, opts: { attempts: 2 } } as never)
+      ).rejects.toThrow();
+
+      expect(mockAddWaiting).not.toHaveBeenCalled();
+    });
+
+    it("is not noted for a link that failed to go to someone who follows", async () => {
+      asksToFollow();
+      mockGetUserFollowStatus.mockResolvedValue(true);
+      mockSendPrivateReply.mockRejectedValue(new Error("boom"));
+
+      await expect(getProcessor()(createMockJob())).rejects.toThrow();
+
+      expect(mockAddWaiting).not.toHaveBeenCalled();
+    });
   });
 });

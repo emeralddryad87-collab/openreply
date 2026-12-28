@@ -44,6 +44,11 @@ const { fakeRedis } = vi.hoisted(() => {
 vi.mock("@/lib/queue/client", () => ({ getRedisConnection: () => fakeRedis }));
 
 import {
+  addWaiting,
+  dropWaiting,
+  getRedirect,
+  listWaiting,
+  markRedirect,
   claimAiAlert,
   claimNotifySlot,
   claimResend,
@@ -453,5 +458,53 @@ describe("where a picture can be fetched", () => {
   it("stores nothing for a message with no pictures", async () => {
     await saveAttachmentUrls("log_1", []);
     expect(await getAttachmentUrls("log_1")).toEqual([]);
+  });
+});
+
+describe("the links someone is still waiting for", () => {
+  it("lists them with the one asked for last first, each once", async () => {
+    await addWaiting("ig_1", "user_1", "auto_a");
+    await addWaiting("ig_1", "user_1", "auto_b");
+    await addWaiting("ig_1", "user_1", "auto_a");
+
+    expect(await listWaiting("ig_1", "user_1")).toEqual(["auto_a", "auto_b"]);
+    expect(await listWaiting("ig_1", "user_2")).toEqual([]);
+  });
+
+  it("drops one when its link is sent, and forgets the lot with the last", async () => {
+    await addWaiting("ig_1", "user_1", "auto_a");
+    await addWaiting("ig_1", "user_1", "auto_b");
+
+    await dropWaiting("ig_1", "user_1", "auto_b");
+    expect(await listWaiting("ig_1", "user_1")).toEqual(["auto_a"]);
+    await dropWaiting("ig_1", "user_1", "auto_x");
+    expect(await listWaiting("ig_1", "user_1")).toEqual(["auto_a"]);
+    await dropWaiting("ig_1", "user_1", "auto_a");
+    expect(await listWaiting("ig_1", "user_1")).toEqual([]);
+  });
+
+  it("keeps eight at most, and for a week", async () => {
+    for (let i = 0; i < 10; i++) await addWaiting("ig_1", "user_1", `auto_${i}`);
+    expect(await listWaiting("ig_1", "user_1")).toHaveLength(8);
+    expect((await listWaiting("ig_1", "user_1"))[0]).toBe("auto_9");
+
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.now() + 8 * 24 * 60 * 60 * 1000);
+    expect(await listWaiting("ig_1", "user_1")).toEqual([]);
+    vi.useRealTimers();
+  });
+});
+
+describe("a tap answered with a newer campaign", () => {
+  it("is remembered for that button only, for a quarter of an hour", async () => {
+    await markRedirect("ig_1", "user_1", "auto_old", "auto_new");
+
+    expect(await getRedirect("ig_1", "user_1", "auto_old")).toBe("auto_new");
+    expect(await getRedirect("ig_1", "user_1", "auto_other")).toBeNull();
+
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.now() + 16 * 60 * 1000);
+    expect(await getRedirect("ig_1", "user_1", "auto_old")).toBeNull();
+    vi.useRealTimers();
   });
 });

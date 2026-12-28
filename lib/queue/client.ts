@@ -57,6 +57,10 @@ export interface ProcessPostbackJob {
   // The offer this send fulfils (see markOffered). It is opened again for
   // someone who is asked to follow first, so their "I followed" still gets it.
   offer?: string;
+  // One more campaign the person was waiting for, sent after the one their
+  // tap or their "I followed" answered. It asks nothing of them: someone who
+  // turns out not to follow is left waiting, and it starts no further sends.
+  chained?: boolean;
 }
 
 // Scheduled after the link is delivered, to send the appreciation follow-up.

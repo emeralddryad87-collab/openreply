@@ -49,10 +49,15 @@ import {
 import { sendOwnerAlert } from "@/lib/triage/notify";
 import { askToComment, findKeywordCampaign } from "@/lib/triage/keyword-dm";
 import {
+  addWaiting,
   claimRescue,
   clearTextPrompt,
   countRescueSkip,
+  dropWaiting,
+  getRedirect,
   getTextPrompt,
+  listWaiting,
+  markRedirect,
   isRescueStopped,
   markBotActivity,
   markOffered,
@@ -154,10 +159,23 @@ async function rememberTextPrompt(
 ): Promise<void> {
   try {
     await markTextPrompt(instagramAccountId, userId, automationId);
+    await addWaiting(instagramAccountId, userId, campaignOf(automationId));
   } catch (error) {
     console.error("[DM Worker] Could not remember a follow prompt:", formatError(error));
   }
 }
+
+// What a remembered follow prompt starts with when the person was asked,
+// under their comment, to write in: anything they write is then the answer.
+const ANY_REPLY = "any:";
+const campaignOf = (mark: string) =>
+  mark.startsWith(ANY_REPLY) ? mark.slice(ANY_REPLY.length) : mark;
+
+// After the campaign a tap or an "已追蹤" answered, the others the person is
+// still waiting for go out too, a few seconds apart and never more than this.
+const CHAIN_MAX = 5;
+const CHAIN_GAP_MS = 4_000;
+const CHAIN_BUCKET_MS = 10 * 60_000;
 
 type RevealAutomation = {
   dmMessage: string;
@@ -748,6 +766,16 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
           errorMessage: formatError(error),
         },
       });
+      // Asked for, and nothing reached them. Should another message of ours
+      // have (they commented under two posts, and Instagram let one through),
+      // their answer to that one brings this link too: see processPostback.
+      if (sendFollowPrompt && job.attemptsMade + 1 >= (job.opts?.attempts ?? 1)) {
+        try {
+          await addWaiting(instagramAccountId, commenterId, automation.id);
+        } catch (waitingError) {
+          console.error("[DM Worker] Could not note a link waited for:", formatError(waitingError));
+        }
+      }
       throw error;
     }
   }
@@ -759,14 +787,66 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
  * IGSID (same id as their comment author id), which we DM directly.
  */
 async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
-  const { instagramAccountId, userId, payload, fallback, strictFollow, plainText, offer } =
+  const { instagramAccountId, userId, payload, fallback, strictFollow, plainText, offer, chained } =
     job.data;
 
   const isFollowCheck = payload.startsWith("followcheck:");
   if (!isFollowCheck && !payload.startsWith("reveal:")) return;
-  const automationId = payload.slice(
+  let automationId = payload.slice(
     isFollowCheck ? "followcheck:".length : "reveal:".length
   );
+
+  // The campaigns this person asked for and holds no link to, the one asked
+  // for last first. `marked` is the one whose prompt they were last sent.
+  let marked: string | null = null;
+  let waiting: string[] = [];
+  if (!fallback) {
+    try {
+      const mark = await getTextPrompt(instagramAccountId, userId);
+      marked = mark ? campaignOf(mark) : null;
+      waiting = [
+        ...new Set([
+          ...(marked ? [marked] : []),
+          ...(await listWaiting(instagramAccountId, userId)),
+        ]),
+      ];
+    } catch (error) {
+      console.error("[DM Worker] Could not read what is waited for:", formatError(error));
+    }
+  }
+
+  // Sent ahead by an earlier send, and delivered since: nothing left to do.
+  if (chained && !waiting.includes(automationId)) return;
+
+  // A real tap, on a button of an older campaign, by someone asked in words
+  // to follow for a newer one. The newer prompt has no button under it, so
+  // the old one above is what they find to press (12-28: people who asked for
+  // one tutorial were sent another). The tap answers what they are waiting
+  // for; the campaign of the button is sent only when they wait for nothing.
+  const tapped = isFollowCheck && !fallback && !strictFollow && !plainText && !offer && !chained;
+  if (tapped && !waiting.includes(automationId)) {
+    try {
+      let instead: string | null = null;
+      if (waiting.length > 0) {
+        const live = await prisma.automation.findMany({
+          where: {
+            id: { in: waiting },
+            isActive: true,
+            instagramAccount: { instagramId: instagramAccountId },
+          },
+          select: { id: true },
+        });
+        instead = waiting.find((id) => live.some((row) => row.id === id)) ?? null;
+        if (instead) await markRedirect(instagramAccountId, userId, automationId, instead);
+      } else {
+        // The same button again, a moment later: the same answer again.
+        instead = await getRedirect(instagramAccountId, userId, automationId);
+      }
+      if (instead) automationId = instead;
+    } catch (error) {
+      console.error("[DM Worker] Could not tell which campaign a tap means:", formatError(error));
+    }
+  }
 
   const automation = await prisma.automation.findFirst({
     where: { id: automationId, isActive: true },
@@ -832,7 +912,8 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
   if ((isFollowCheck || fallback) && automation.requireFollow) {
     const follows = await getUserFollowStatus(accessToken, userId);
     if (follows === false || (strictFollow && follows !== true)) {
-      if (fallback) return;
+      // Neither was asked for by a tap just now: they stay as they are.
+      if (fallback || chained) return;
       // Asked in words, with nothing to tap: Instagram refuses a button to
       // someone who does not follow (see processComment). The person types
       // that they followed, and the link is sent then. For that to work, what
@@ -893,7 +974,11 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
       plainText === true
     );
     try {
-      await clearTextPrompt(instagramAccountId, userId);
+      // Only the prompt this link answers: one for another campaign stands.
+      if (!marked || marked === automation.id) {
+        await clearTextPrompt(instagramAccountId, userId);
+      }
+      await dropWaiting(instagramAccountId, userId, automation.id);
     } catch (error) {
       console.error("[DM Worker] Could not forget a follow prompt:", formatError(error));
     }
@@ -901,7 +986,8 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
     // short thank-you. It is scheduled as its own delayed job so it can go out
     // some minutes later (followUpDelayMinutes) rather than immediately. The
     // deterministic job id dedupes repeat button taps to one follow-up per user.
-    if (automation.followUpEnabled && automation.followUpMessage?.trim()) {
+    // One follow-up for the lot, from the campaign that was answered.
+    if (!chained && automation.followUpEnabled && automation.followUpMessage?.trim()) {
       const delayMs =
         Math.max(0, automation.followUpDelayMinutes ?? 0) * 60_000;
       await getDMQueue().add(
@@ -935,6 +1021,35 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
       },
       update: { status: "SENT", dmSentAt: new Date(), errorMessage: null },
     });
+
+    // The rest of what they are waiting for. Each is its own send, with its
+    // own follow check where nobody claimed to follow, and none of them may
+    // fail the one that has just gone out.
+    if (!fallback && !chained) {
+      try {
+        const rest = waiting.filter((id) => id !== automation.id).slice(0, CHAIN_MAX);
+        const bucket = Math.floor(Date.now() / CHAIN_BUCKET_MS);
+        for (const [index, id] of rest.entries()) {
+          await getDMQueue().add(
+            POSTBACK_JOB_NAME,
+            {
+              instagramAccountId,
+              userId,
+              payload: `followcheck:${id}`,
+              plainText: true,
+              chained: true,
+              ...(!isFollowCheck || strictFollow ? { strictFollow: true } : {}),
+            },
+            {
+              delay: (index + 1) * CHAIN_GAP_MS,
+              jobId: `chain_${userId}_${id}_${bucket}`,
+            }
+          );
+        }
+      } catch (error) {
+        console.error("[DM Worker] Could not queue the other links waited for:", formatError(error));
+      }
+    }
   } catch (error) {
     await releaseWorkspaceDMReservation(automation.workspaceId, usage.periodStart);
 
@@ -1049,8 +1164,12 @@ async function answerTextPrompt(input: {
     // Otherwise nothing this long is one of those answers.
     if (!anyReply && kind !== "followed" && kind !== "ack" && typed.length > 20) return false;
 
-    let automationId = anyReply && mark ? mark.slice(ANY_REPLY.length) : mark;
+    let automationId = mark ? campaignOf(mark) : null;
     const prompted = automationId !== null;
+    if (!automationId && kind === "followed") {
+      // The prompt they were sent last is answered already; an older one is not.
+      automationId = (await listWaiting(instagramAccountId, senderId))[0] ?? null;
+    }
     if (!automationId) {
       if (kind === "ack") return false;
       const last = await prisma.dmLog.findFirst({
@@ -1462,10 +1581,6 @@ async function processTriage(job: Job<ProcessTriageJob>): Promise<void> {
   }
   await resumeTriage(job.data.logId);
 }
-
-// The mark left by a rescue reply, which asks for a message in any words:
-// the next thing that person writes is taken as the request, whatever it says.
-const ANY_REPLY = "any:";
 
 // What Meta says when the comment is no longer there to be answered.
 const COMMENT_GONE = /does not exist|cannot be found|unsupported (post|get) request/i;

@@ -133,6 +133,20 @@ one; the first refusal by Instagram calls off the rest and tells the owner.
 Remove any waiting `process-rescue-reply` jobs before rolling the worker back:
 an older worker would take them for comments.
 
+One answer brings every link the person is waiting for (2026-12-28). A prompt
+sent as words has no button under it, so what people found to press was the
+button of an older campaign further up the chat, and they were sent that
+campaign's link instead of the one they had just asked for. The worker now
+keeps, per person, the campaigns they asked for and hold no link to
+(`addWaiting`: a follow prompt sent, or one Instagram would not take on its
+last try). A real tap on another campaign's button is answered with the newest
+of those (`processPostback`), and a second tap on the same button within a
+quarter of an hour brings the same thing again. After the campaign a tap or a
+typed 已追蹤 answered, the others waited for go out as `chained` sends a few
+seconds apart, five at most, with one follow-up question for the lot; a
+chained send says nothing to someone who turns out not to follow. A tap by
+someone who waits for nothing sends the button's own campaign, as before.
+
 Two rules about sign-off lines follow from the same idea and need no model:
 
 - While a question of the same person is still waiting for the owner (handed

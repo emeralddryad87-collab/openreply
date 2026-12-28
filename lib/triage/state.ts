@@ -280,6 +280,74 @@ export async function clearTextPrompt(accountId: string, userId: string): Promis
   await getRedisConnection().del(textPromptKey(accountId, userId));
 }
 
+const waitingKey = (accountId: string, userId: string) =>
+  `triage:waiting:${accountId}:${userId}`;
+const WAITING_MAX = 8;
+
+const readWaiting = async (key: string): Promise<string[]> =>
+  ((await getRedisConnection().get(key)) ?? "").split(",").filter(Boolean);
+
+/**
+ * A campaign this person asked for and holds no link to: asked in words to
+ * follow first, or sent a message that never went through. Someone who
+ * commented under three posts is waiting for three links, and says "已追蹤"
+ * once: that answer, or a tap, brings every one of them (see processPostback).
+ */
+export async function addWaiting(
+  accountId: string,
+  userId: string,
+  automationId: string
+): Promise<void> {
+  const key = waitingKey(accountId, userId);
+  const held = await readWaiting(key);
+  const next = [automationId, ...held.filter((id) => id !== automationId)].slice(0, WAITING_MAX);
+  await getRedisConnection().set(key, next.join(","), "EX", TEXT_PROMPT_SECONDS);
+}
+
+/** The campaigns still waited for, the one asked for last first. */
+export async function listWaiting(accountId: string, userId: string): Promise<string[]> {
+  return readWaiting(waitingKey(accountId, userId));
+}
+
+export async function dropWaiting(
+  accountId: string,
+  userId: string,
+  automationId: string
+): Promise<void> {
+  const key = waitingKey(accountId, userId);
+  const held = await readWaiting(key);
+  const next = held.filter((id) => id !== automationId);
+  if (next.length === held.length) return;
+  if (next.length === 0) await getRedisConnection().del(key);
+  else await getRedisConnection().set(key, next.join(","), "EX", TEXT_PROMPT_SECONDS);
+}
+
+const redirectKey = (accountId: string, userId: string, tapped: string) =>
+  `triage:redirect:${accountId}:${userId}:${tapped}`;
+const REDIRECT_SECONDS = 15 * 60;
+
+/**
+ * A tap on an older campaign's button was answered with a newer campaign.
+ * Kept a short while, so that a second tap on the same button, by someone
+ * who taps twice, brings the same thing and not the old campaign.
+ */
+export async function markRedirect(
+  accountId: string,
+  userId: string,
+  tapped: string,
+  sent: string
+): Promise<void> {
+  await getRedisConnection().set(redirectKey(accountId, userId, tapped), sent, "EX", REDIRECT_SECONDS);
+}
+
+export async function getRedirect(
+  accountId: string,
+  userId: string,
+  tapped: string
+): Promise<string | null> {
+  return getRedisConnection().get(redirectKey(accountId, userId, tapped));
+}
+
 const rescueDoneKey = (dmLogId: string) => `triage:rescue:done:${dmLogId}`;
 const rescueStopKey = (accountId: string) => `triage:rescue:stopped:${accountId}`;
 const rescueSkipKey = (accountId: string) => `triage:rescue:skips:${accountId}`;
