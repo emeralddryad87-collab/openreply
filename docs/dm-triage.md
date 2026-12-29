@@ -167,6 +167,15 @@ the owner once, and sends the card in that time, also where words were asked
 for; a refused card is then not retried as words. Sending by hand: one message
 every two minutes at most, counting the follow-ups those messages bring.
 
+A reply written by triage with a link in it (the Google Docs copy for someone
+whose link will not open, the form in the course script) is covered the same
+way since 2026-12-29: on 12-28 such a copy was refused with 368 and never
+arrived. Refused, or inside the twelve hours, its words go on a card and each
+link on a button (`asCard` in `link-card.ts`; up to three links and 640
+characters, otherwise it stays words); the log keeps the reply as written, so
+"was the copy sent" still finds it. A link to someone who has not followed
+is not part of this: they are sent the request to follow, which has no link.
+
 Two rules about sign-off lines follow from the same idea and need no model:
 
 - While a question of the same person is still waiting for the owner (handed
@@ -236,9 +245,10 @@ Roll out in that order. The same panel shows what to check between steps:
 - The same fixed line is not sent to the same person twice within 24 hours, so
   "了解" → line → "好的" → line cannot loop. (The AI disclosure is the exception:
   it is given every time it is asked for.)
-- One person gets at most `TRIAGE_DAILY_REPLY_CAP` (default 6) automatic replies
-  per 24 hours. A real question that hits the cap goes to the owner; a courtesy
-  that hits it is simply not sent.
+- One person gets at most `TRIAGE_DAILY_REPLY_CAP` (default 20; it was 6 until
+  2026-12-29, which left people who were simply chatting without an answer)
+  automatic replies per 24 hours. A real question that hits the cap goes to the
+  owner; a courtesy that hits it is simply not sent.
 - The model is shown the follow-up question the campaign asks ("does that make
   sense?"), so a one-word DM can be read as the answer to it.
 - The request that sorts a message may answer from the page text, the owner's

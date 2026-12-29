@@ -3,6 +3,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 const {
   mockPrisma,
   mockSendDirectMessage,
+  mockSendCard,
+  mockSendOwnerAlert,
   mockGetUserFollowStatus,
   mockState,
   mockNotifyOwner,
@@ -34,6 +36,8 @@ const {
     automation: { findFirst: vi.fn() },
   },
   mockSendDirectMessage: vi.fn(),
+  mockSendCard: vi.fn(),
+  mockSendOwnerAlert: vi.fn(),
   mockGetUserFollowStatus: vi.fn(),
   mockState: {
     ownerRepliedRecently: vi.fn(),
@@ -54,6 +58,8 @@ const {
     claimResend: vi.fn(),
     saveAttachmentUrls: vi.fn(),
     getAttachmentUrls: vi.fn(),
+    isTextLinkLimited: vi.fn(),
+    markTextLinkLimited: vi.fn(),
   },
   mockNotifyOwner: vi.fn(),
   mockAnswerFromPages: vi.fn(),
@@ -70,11 +76,15 @@ const {
 vi.mock("@/lib/db/client", () => ({ prisma: mockPrisma }));
 vi.mock("@/lib/meta/client", () => ({
   sendDirectMessage: mockSendDirectMessage,
+  sendDirectMessageWithLinkButton: mockSendCard,
   getUserFollowStatus: mockGetUserFollowStatus,
 }));
 vi.mock("@/lib/meta/oauth", () => ({ decryptToken: (t: string) => `plain:${t}` }));
 vi.mock("@/lib/triage/state", () => mockState);
-vi.mock("@/lib/triage/notify", () => ({ notifyOwner: mockNotifyOwner }));
+vi.mock("@/lib/triage/notify", () => ({
+  notifyOwner: mockNotifyOwner,
+  sendOwnerAlert: mockSendOwnerAlert,
+}));
 vi.mock("@/lib/triage/ai", () => ({
   answerFromPages: mockAnswerFromPages,
   isAiConfigured: mockIsAiConfigured,
@@ -982,7 +992,7 @@ describe("runTriage", () => {
     });
 
     it("counts toward the day's automatic replies: past the limit the owner is told instead", async () => {
-      alreadySent({ replies: 6 });
+      alreadySent({ replies: 20 });
       const outcome = await send("裝好之後要怎麼確認有成功");
 
       expect(outcome?.action).toBe("SKIPPED_CAP");
@@ -1377,7 +1387,7 @@ describe("runTriage", () => {
     });
 
     it("stops at the daily cap", async () => {
-      alreadySent({ replies: 6 });
+      alreadySent({ replies: 20 });
       const outcome = await runTriage(INPUT);
       expect(outcome?.action).toBe("SKIPPED_CAP");
       expect(sent()).toEqual([]);
@@ -1385,7 +1395,7 @@ describe("runTriage", () => {
     });
 
     it("hands a real question that hits the cap to the owner instead of dropping it", async () => {
-      alreadySent({ replies: 6 });
+      alreadySent({ replies: 20 });
       mockAnswerFromPages.mockResolvedValue({
         category: "page_question",
         answer: "照第一步做。",
@@ -1459,7 +1469,7 @@ describe("runTriage", () => {
     });
 
     it("applies the limits by counting its own would-be replies", async () => {
-      alreadySent({ replies: 6 });
+      alreadySent({ replies: 20 });
       const outcome = await runTriage(INPUT);
       expect(outcome?.action).toBe("SKIPPED_CAP");
       expect(replyCounts()[0].action).toEqual({
@@ -1954,7 +1964,7 @@ describe("runTriage — the link never came", () => {
   });
 
   it("tells the owner instead when the day's replies to this person are used up", async () => {
-    alreadySent({ replies: 6 });
+    alreadySent({ replies: 20 });
     const outcome = await send("沒收到");
 
     expect(outcome?.action).toBe("SKIPPED_CAP");
@@ -2632,7 +2642,7 @@ describe("runTriage — a fixed line, in words written for the message", () => {
   });
 
   it("asks no writer at the daily cap: nothing will be sent", async () => {
-    alreadySent({ replies: 6 });
+    alreadySent({ replies: 20 });
     const outcome = await send("謝謝");
     expect(outcome?.action).toBe("SKIPPED_CAP");
     expect(mockWriteLine).not.toHaveBeenCalled();
@@ -3902,7 +3912,7 @@ describe("runTriage — a link that will not open (2026-11-30)", () => {
     });
 
     it("counts towards the day's replies like any other", async () => {
-      alreadySent({ replies: 6 });
+      alreadySent({ replies: 20 });
       const outcome = await send("是");
 
       expect(outcome).toMatchObject({ action: "SKIPPED_CAP" });
@@ -4167,7 +4177,7 @@ describe("runTriage — a reply said the way the owner says things (2026-12-01)"
     expect(mockState.takeReplyNumber).not.toHaveBeenCalled();
 
     setMode("full");
-    alreadySent({ replies: 6 });
+    alreadySent({ replies: 20 });
     mockPrisma.triageLog.create.mockResolvedValue({ id: "log_2", createdAt: CLAIMED_AT });
     await runTriage({ ...INPUT, messageId: "mid_2", messageText: "謝謝" });
     expect(mockState.takeReplyNumber).not.toHaveBeenCalled();
@@ -4863,6 +4873,84 @@ describe("runTriage — a link that will not open gets the Google Docs copy at o
     });
     expect(mockState.markAskedRegion).not.toHaveBeenCalled();
     expect(mockQueueAdd).not.toHaveBeenCalled();
+  });
+
+  describe("when Instagram refuses a link written out in words (2026-12-28)", () => {
+    const refusal = () =>
+      Object.assign(new Error("We limit how often you can post [code=368]"), {
+        name: "RateLimitError",
+      });
+    const CARD = ["這是 Google 文件版 香港也打得開～", [{ title: "Google 文件版", url: DOCS }]];
+    const cards = () => mockSendCard.mock.calls.map((call) => [call[3], call[4]]);
+
+    beforeEach(() => {
+      mockSendCard.mockResolvedValue({ recipient_id: "user_1", message_id: "c" });
+      mockState.isTextLinkLimited.mockResolvedValue(false);
+      mockState.markTextLinkLimited.mockResolvedValue(true);
+      mockSendOwnerAlert.mockResolvedValue(true);
+    });
+
+    it("sends the copy on a card, logs it as written, and tells the owner", async () => {
+      cannotOpen();
+      mockSendDirectMessage.mockRejectedValueOnce(refusal());
+      const outcome = await send("連結打不開");
+
+      expect(outcome).toEqual({ category: "missing_link", action: "REPLIED", replyText: DOCS_MESSAGE });
+      expect(cards()).toEqual([CARD]);
+      expect(mockSendCard.mock.calls[0].slice(0, 3)).toEqual(["plain:enc", "ig_1", "user_1"]);
+      expect(mockState.markTextLinkLimited).toHaveBeenCalledWith("ig_1");
+      expect(mockSendOwnerAlert).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not tell the owner twice about one refusal", async () => {
+      cannotOpen();
+      mockState.markTextLinkLimited.mockResolvedValue(false);
+      mockSendDirectMessage.mockRejectedValueOnce(refusal());
+      await send("連結打不開");
+
+      expect(cards()).toEqual([CARD]);
+      expect(mockSendOwnerAlert).not.toHaveBeenCalled();
+    });
+
+    it("goes straight to the card while the refusal is remembered", async () => {
+      cannotOpen();
+      mockState.isTextLinkLimited.mockResolvedValue(true);
+      const outcome = await send("連結打不開");
+
+      expect(outcome?.action).toBe("REPLIED");
+      expect(sent()).toEqual([]);
+      expect(cards()).toEqual([CARD]);
+      expect(mockState.markTextLinkLimited).not.toHaveBeenCalled();
+    });
+
+    it("sends the words as always when the refusal cannot be looked up", async () => {
+      cannotOpen();
+      mockState.isTextLinkLimited.mockRejectedValue(new Error("redis down"));
+      await send("連結打不開");
+
+      expect(sent()).toEqual([DOCS_MESSAGE]);
+      expect(cards()).toEqual([]);
+    });
+
+    it("is a failed send when the card is refused as well", async () => {
+      cannotOpen();
+      mockSendDirectMessage.mockRejectedValueOnce(refusal());
+      mockSendCard.mockRejectedValueOnce(new Error("card refused"));
+      const outcome = await send("連結打不開");
+
+      expect(outcome?.action).toBe("FAILED");
+      expect(logged()).toMatchObject({ reason: "card refused" });
+    });
+
+    it("does not turn any other failure into a card", async () => {
+      cannotOpen();
+      mockSendDirectMessage.mockRejectedValueOnce(new Error("fetch failed"));
+      const outcome = await send("連結打不開");
+
+      expect(outcome?.action).toBe("FAILED");
+      expect(cards()).toEqual([]);
+      expect(mockState.markTextLinkLimited).not.toHaveBeenCalled();
+    });
   });
 
   it("tells the owner it was sent with no question first", async () => {

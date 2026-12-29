@@ -1,5 +1,10 @@
 import { prisma } from "@/lib/db/client";
-import { getUserFollowStatus, getUserName, sendDirectMessage } from "@/lib/meta/client";
+import {
+  getUserFollowStatus,
+  getUserName,
+  sendDirectMessage,
+  sendDirectMessageWithLinkButton,
+} from "@/lib/meta/client";
 import { decryptToken } from "@/lib/meta/oauth";
 import { POSTBACK_JOB_NAME, getDMQueue } from "@/lib/queue/client";
 import { answerFromPages, isAiConfigured, type Turn } from "@/lib/triage/ai";
@@ -39,7 +44,8 @@ import {
   parseTriageMode,
   type TriageMode,
 } from "@/lib/triage/config";
-import { notifyOwner, type Handled } from "@/lib/triage/notify";
+import { asCard } from "@/lib/triage/link-card";
+import { notifyOwner, sendOwnerAlert, type Handled } from "@/lib/triage/notify";
 import {
   findDocsLink,
   saysInHongKong,
@@ -63,11 +69,13 @@ import {
   handedOffRecently,
   isPaused,
   isQuietFor,
+  isTextLinkLimited,
   markAskedHuman,
   markBotActivity,
   markCourse,
   markHandoff,
   markOffered,
+  markTextLinkLimited,
   ownerRepliedRecently,
   saveAttachmentUrls,
   takeReplyNumber,
@@ -313,6 +321,33 @@ const DID = {
 // the daily cap is reached these are simply not sent; anything else that hits
 // the cap is a real question, and the owner is told about it instead.
 const COURTESY = new Set(["no_problem", "thanks", "ack"]);
+
+// Instagram can refuse a link written out in words (error 368, first seen
+// 2026-12-28) and still deliver a card with the link on a button. The
+// refusal is remembered for 12 hours in state.ts, where the worker keeps it
+// for campaign links: a reply with a link goes as a card for as long.
+const isRateLimit = (error: unknown): boolean =>
+  error instanceof Error && error.name === "RateLimitError";
+
+async function linkWordsRefused(accountId: string): Promise<boolean> {
+  try {
+    return (await isTextLinkLimited(accountId)) === true;
+  } catch {
+    return false;
+  }
+}
+
+async function noteLinkWordsRefused(accountId: string): Promise<void> {
+  try {
+    if (await markTextLinkLimited(accountId)) {
+      await sendOwnerAlert(
+        "Instagram 剛剛拒絕了一則「網址直接寫在文字裡」的回覆（操作太頻繁）。這一則已改用按鈕卡片傳出去，接下來 12 小時有連結的訊息都用卡片傳。這段時間不要大量補傳訊息。"
+      );
+    }
+  } catch (error) {
+    console.error("[Triage] Could not note a refused link:", error);
+  }
+}
 
 // What the log holds in place of a reply when the reply was a campaign message
 // sent by the worker rather than a line of text.
@@ -1149,6 +1184,33 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
   const atDailyCap = async () =>
     (await prisma.triageLog.count({ where: sentToSender })) >= getDailyReplyCap();
 
+  // A reply goes out as it was written, unless it has a link in it and
+  // Instagram is refusing links written out (see isRateLimit above; on
+  // 12-28 the Google Docs copy for someone whose link would not open never
+  // arrived). Then its words go on a card and its link on the card's
+  // button. The log keeps the reply as written either way.
+  const sendReply = async (token: string, text: string): Promise<void> => {
+    const card = asCard(text);
+    const sendCard = async (): Promise<void> => {
+      if (!card) return;
+      await sendDirectMessageWithLinkButton(
+        token,
+        account.instagramId,
+        senderId,
+        card.words,
+        card.buttons
+      );
+    };
+    if (card && (await linkWordsRefused(account.instagramId))) return sendCard();
+    try {
+      await sendDirectMessage(token, account.instagramId, senderId, text);
+    } catch (error) {
+      if (!card || !isRateLimit(error)) throw error;
+      await noteLinkWordsRefused(account.instagramId);
+      await sendCard();
+    }
+  };
+
   // `exact` is for a line of the owner's script (course.ts): his words as
   // he approved them, sent whatever the day's count, which is for replies a
   // model chose to write. The script has a count of its own (sendCourse).
@@ -1192,12 +1254,7 @@ async function handle(claimed: Claimed): Promise<TriageOutcome> {
       // So the echo of this reply is recognised as ours, not as the owner
       // typing — otherwise our own message would silence triage for a day.
       await markBotActivity(account.instagramId, senderId);
-      await sendDirectMessage(
-        decryptToken(account.accessToken),
-        account.instagramId,
-        senderId,
-        text
-      );
+      await sendReply(decryptToken(account.accessToken), text);
     } catch (error) {
       return record(category, "FAILED", {
         ...extra,

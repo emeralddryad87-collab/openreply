@@ -233,12 +233,14 @@ export const HANDOFF_QUIET_SECONDS = 24 * 60 * 60;
 
 /**
  * Max automatic replies to one person per rolling 24 hours. Fixed lines cannot
- * repeat (each is said once a day), so this mostly bounds page answers; past
- * it, a real question goes to the owner instead of being dropped.
+ * repeat (each is said once a day), so this mostly bounds page answers and
+ * chat; past it, a real question goes to the owner instead of being dropped.
+ * 20 since 2026-12-29: at 6, people who were simply chatting were left with
+ * no answer, and the owner wants chat answered.
  */
 export function getDailyReplyCap(): number {
   const n = Number.parseInt(process.env.TRIAGE_DAILY_REPLY_CAP ?? "", 10);
-  return Number.isFinite(n) && n > 0 ? n : 6;
+  return Number.isFinite(n) && n > 0 ? n : 20;
 }
 
 /**

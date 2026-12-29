@@ -331,7 +331,7 @@ describe("someone who was sent a tutorial asks about the service", () => {
   });
 
   it("goes out even when the day's replies to this person are used up", async () => {
-    alreadySent({ replies: 6 });
+    alreadySent({ replies: 20 });
     mockReadCourseTurn.mockResolvedValue(read({ intent: "inquiry" }));
     expect((await send("請問你有開課程嗎"))?.action).toBe("REPLIED");
     expect(sent()).toEqual([INTRO]);
